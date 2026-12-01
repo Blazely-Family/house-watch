@@ -1,0 +1,118 @@
+"""House Watch: a local AI that keeps an eye on the house."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+
+from .const import DOMAIN
+from .watcher import Watcher
+
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.EVENT,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
+
+type HouseWatchConfigEntry = ConfigEntry[Watcher]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    """Register services once."""
+
+    def _watcher() -> Watcher:
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+            return entry.runtime_data
+        raise ServiceValidationError("House Watch is not set up")
+
+    async def get_findings(call: ServiceCall) -> ServiceResponse:
+        w = _watcher()
+        limit = call.data["limit"]
+        hours = call.data["hours"]
+        since = time.time() - hours * 3600
+        recs = [r.as_dict() for r in w.records if r.ts >= since][-limit:]
+        return {"findings": recs, "profile": w.profile, "suppressed": dict(w.suppressed)}
+
+    async def feedback(call: ServiceCall) -> None:
+        if not _watcher().feedback(call.data.get("finding_id"), call.data["verdict"]):
+            raise ServiceValidationError("No matching finding")
+
+    async def snooze(call: ServiceCall) -> None:
+        _watcher().snooze(call.data["dedupe_key"], call.data["hours"])
+
+    async def unsnooze(call: ServiceCall) -> None:
+        _watcher().unsnooze(call.data["dedupe_key"])
+
+    hass.services.async_register(
+        DOMAIN,
+        "get_findings",
+        get_findings,
+        schema=vol.Schema(
+            {
+                vol.Optional("limit", default=20): vol.All(int, vol.Range(min=1, max=300)),
+                vol.Optional("hours", default=24): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=720)),
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "feedback",
+        feedback,
+        schema=vol.Schema(
+            {
+                vol.Optional("finding_id"): cv.string,
+                vol.Required("verdict"): vol.In(["useful", "not_useful", "never"]),
+            }
+        ),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "snooze",
+        snooze,
+        schema=vol.Schema(
+            {
+                vol.Required("dedupe_key"): cv.string,
+                vol.Optional("hours", default=24): vol.All(vol.Coerce(float), vol.Range(min=0, max=24 * 365)),
+            }
+        ),
+    )
+    hass.services.async_register(
+        DOMAIN, "unsnooze", unsnooze, schema=vol.Schema({vol.Required("dedupe_key"): cv.string})
+    )
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: HouseWatchConfigEntry) -> bool:
+    """Start the watcher for this entry."""
+    watcher = Watcher(hass, entry)
+    entry.runtime_data = watcher
+    await watcher.async_start()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    return True
+
+
+async def _async_reload(hass: HomeAssistant, entry: HouseWatchConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: HouseWatchConfigEntry) -> bool:
+    """Stop the watcher."""
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if ok:
+        await entry.runtime_data.async_stop()
+    return ok

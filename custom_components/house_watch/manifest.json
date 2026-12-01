@@ -1,0 +1,15 @@
+{
+  "domain": "house_watch",
+  "name": "House Watch",
+  "after_dependencies": ["ai_task", "recorder", "tts", "script", "mobile_app"],
+  "codeowners": ["@taz-personal"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Blazely-Family/house-watch",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Blazely-Family/house-watch/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

@@ -1,0 +1,299 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "House Watch",
+        "description": "Everything here can be changed later in Configure. Add 'always tell me' rules from the integration page.",
+        "data": {
+          "ai_task_entity": "AI task (LLM)",
+          "dark_entity": "Darkness sensor",
+          "persons": "People",
+          "alarm_panel": "Alarm panel",
+          "announce_script": "Announcement script",
+          "tts_entity": "Text-to-speech",
+          "speakers": "Speakers",
+          "notify_services": "Phone notifications",
+          "ignore_label": "Ignore label",
+          "persona": "Personality",
+          "house_notes": "House notes",
+          "known_plates": "Known number plates"
+        },
+        "data_description": {
+          "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
+          "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
+          "persons": "Who counts for home and away. Empty means all person entities.",
+          "alarm_panel": "Optional. Armed away or night overrides presence.",
+          "announce_script": "Optional script with a 'message' field that speaks on your panels. Used instead of the TTS settings below.",
+          "tts_entity": "TTS entity for announcements when no script is set.",
+          "speakers": "Media players that announce alerts when no script is set.",
+          "notify_services": "Notify services for phone pushes, e.g. mobile_app_<phone>.",
+          "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
+          "persona": "How headlines should sound. Alerts stay factual whatever this says.",
+          "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
+          "known_plates": "One per line. Stored only in Home Assistant."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "House Watch is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "House Watch settings",
+        "data": {
+          "ai_task_entity": "AI task (LLM)",
+          "dark_entity": "Darkness sensor",
+          "persons": "People",
+          "alarm_panel": "Alarm panel",
+          "announce_script": "Announcement script",
+          "tts_entity": "Text-to-speech",
+          "speakers": "Speakers",
+          "notify_services": "Phone notifications",
+          "ignore_label": "Ignore label",
+          "persona": "Personality",
+          "house_notes": "House notes",
+          "known_plates": "Known number plates"
+        },
+        "data_description": {
+          "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
+          "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
+          "persons": "Who counts for home and away. Empty means all person entities.",
+          "alarm_panel": "Optional. Armed away or night overrides presence.",
+          "announce_script": "Optional script with a 'message' field that speaks on your panels. Used instead of the TTS settings below.",
+          "tts_entity": "TTS entity for announcements when no script is set.",
+          "speakers": "Media players that announce alerts when no script is set.",
+          "notify_services": "Notify services for phone pushes, e.g. mobile_app_<phone>.",
+          "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
+          "persona": "How headlines should sound. Alerts stay factual whatever this says.",
+          "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
+          "known_plates": "One per line. Stored only in Home Assistant."
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "always_rule": {
+      "initiate_flow": {
+        "user": "Add always-tell-me rule"
+      },
+      "entry_type": "Always-tell-me rule",
+      "step": {
+        "user": {
+          "title": "Always tell me when...",
+          "data": {
+            "name": "Name",
+            "entities": "Entities",
+            "states": "States that count (comma-separated)",
+            "for_minutes": "For at least",
+            "only_when_dark": "Only when dark",
+            "profiles": "In these profiles",
+            "severity": "Severity",
+            "repeat_minutes": "Remind every (0 = once)",
+            "message": "Message (optional)"
+          },
+          "data_description": {
+            "states": "For example: on, open, unlocked, detected.",
+            "message": "Use {name}, {state} and {minutes}. Leave empty for a plain default."
+          }
+        },
+        "reconfigure": {
+          "title": "Edit rule",
+          "data": {
+            "name": "Name",
+            "entities": "Entities",
+            "states": "States that count (comma-separated)",
+            "for_minutes": "For at least",
+            "only_when_dark": "Only when dark",
+            "profiles": "In these profiles",
+            "severity": "Severity",
+            "repeat_minutes": "Remind every (0 = once)",
+            "message": "Message (optional)"
+          },
+          "data_description": {
+            "states": "For example: on, open, unlocked, detected.",
+            "message": "Use {name}, {state} and {minutes}. Leave empty for a plain default."
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Rule updated."
+      }
+    }
+  },
+  "selector": {
+    "profile": {
+      "options": {
+        "home": "Home",
+        "night": "Night",
+        "away": "Away"
+      }
+    },
+    "severity": {
+      "options": {
+        "advise": "Advise",
+        "alert": "Alert"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "profile": {
+        "name": "Profile",
+        "state": {
+          "home": "Home",
+          "night": "Night",
+          "away": "Away"
+        }
+      },
+      "last_finding": {
+        "name": "Last finding"
+      },
+      "open_advisories": {
+        "name": "Open advisories"
+      },
+      "health": {
+        "name": "Health",
+        "state": {
+          "ok": "OK",
+          "degraded": "Degraded",
+          "failed": "Failed"
+        }
+      }
+    },
+    "binary_sensor": {
+      "llm_available": {
+        "name": "LLM available"
+      }
+    },
+    "event": {
+      "finding": {
+        "name": "Finding",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ignore": "Ignore",
+              "log": "Log",
+              "advise": "Advise",
+              "alert": "Alert"
+            }
+          }
+        }
+      }
+    },
+    "button": {
+      "feedback_useful": {
+        "name": "Last finding was useful"
+      },
+      "feedback_not_useful": {
+        "name": "Last finding was not useful"
+      },
+      "feedback_never": {
+        "name": "Never tell me this again"
+      }
+    },
+    "switch": {
+      "speak": {
+        "name": "Speak alerts"
+      },
+      "shadow_mode": {
+        "name": "Shadow mode"
+      },
+      "llm_triage": {
+        "name": "LLM triage"
+      },
+      "situation_review": {
+        "name": "Situation review"
+      }
+    },
+    "number": {
+      "evidence_window": {
+        "name": "Evidence window"
+      },
+      "rarity_threshold": {
+        "name": "Rarity threshold"
+      },
+      "review_interval": {
+        "name": "Situation review interval"
+      },
+      "cooldown": {
+        "name": "Repeat cooldown"
+      },
+      "speak_budget": {
+        "name": "Daily speaking budget"
+      },
+      "stale_after": {
+        "name": "Drop stale requests after"
+      },
+      "long_running_minutes": {
+        "name": "Long-running threshold"
+      }
+    },
+    "select": {
+      "profile_override": {
+        "name": "Profile override",
+        "state": {
+          "auto": "Automatic",
+          "home": "Home",
+          "night": "Night",
+          "away": "Away"
+        }
+      }
+    }
+  },
+  "services": {
+    "get_findings": {
+      "name": "Get findings",
+      "description": "Return recent findings with their explanations.",
+      "fields": {
+        "limit": {
+          "name": "Limit",
+          "description": "Most findings to return."
+        },
+        "hours": {
+          "name": "Hours",
+          "description": "How far back to look."
+        }
+      }
+    },
+    "feedback": {
+      "name": "Give feedback",
+      "description": "Mark a finding as useful, not useful, or never again.",
+      "fields": {
+        "finding_id": {
+          "name": "Finding ID",
+          "description": "Leave empty for the latest finding."
+        },
+        "verdict": {
+          "name": "Verdict",
+          "description": "useful, not_useful or never."
+        }
+      }
+    },
+    "snooze": {
+      "name": "Snooze",
+      "description": "Silence a situation by its dedupe key.",
+      "fields": {
+        "dedupe_key": {
+          "name": "Dedupe key",
+          "description": "From the finding."
+        },
+        "hours": {
+          "name": "Hours",
+          "description": "0 means until un-snoozed."
+        }
+      }
+    },
+    "unsnooze": {
+      "name": "Unsnooze",
+      "description": "Undo a snooze or a never.",
+      "fields": {
+        "dedupe_key": {
+          "name": "Dedupe key",
+          "description": "From the finding."
+        }
+      }
+    }
+  }
+}

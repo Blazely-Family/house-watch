@@ -1,0 +1,30 @@
+"""Baseline bootstrap from the recorder."""
+
+import pytest
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.house_watch.const import DOMAIN
+
+pytestmark = pytest.mark.usefixtures("recorder_mock", "enable_custom_integrations")
+
+
+async def test_bootstrap_learns_from_recorder(hass: HomeAssistant) -> None:
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done as wait_done,
+    )
+
+    hass.states.async_set("binary_sensor.test_door", "off", {"device_class": "door"})
+    await hass.async_block_till_done()
+    for state in ("on", "off", "on", "off"):
+        hass.states.async_set("binary_sensor.test_door", state, {"device_class": "door"})
+        await hass.async_block_till_done()
+    await wait_done(hass)
+    entry = MockConfigEntry(domain=DOMAIN, title="House Watch", data={}, options={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    w = entry.runtime_data
+    await w._bootstrap()
+    assert w.bootstrap_state == "done"
+    assert "binary_sensor.test_door" in w.baseline.counts
