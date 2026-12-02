@@ -94,6 +94,7 @@ from .learn.state_since import note_since, since_ts
 from .learn.timeline import remember
 from .lookup import around as around_lookup
 from .lookup import history as history_lookup
+from .lookup import what_happened as what_happened_lookup
 from .lookup.how_often import how_often
 from .lookup.which_entity import which_entity
 from .memory import Memory
@@ -603,6 +604,10 @@ class Watcher:
     async def lookup_around(self, when: float, minutes: float) -> dict[str, Any]:
         """What else changed in the house around a moment."""
         return await around_lookup.fetch(self.house, self.memory, when, minutes)
+
+    async def lookup_what_happened(self, hours: float) -> dict[str, Any]:
+        """The digest of the last hours: what was raised, opened, moved, ran and dropped offline."""
+        return await what_happened_lookup.fetch(self.house, self.memory, hours)
 
     def lookup_how_often(self, entity: str) -> dict[str, Any]:
         """How often a thing happens and how long it lasts, from what House Watch has learned."""
