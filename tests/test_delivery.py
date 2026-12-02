@@ -552,3 +552,23 @@ async def test_late_judgements_are_not_spoken(hass: HomeAssistant) -> None:
     on_time = finding("on_time")
     w._emit(on_time, from_llm=True)
     assert on_time.delivery["panels"] is True
+
+
+async def test_derived_helpers_and_labelled_devices_are_skipped(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    reg = er.async_get(hass)
+    avg = reg.async_get_or_create("sensor", "min_max", "avg", suggested_object_id="kitchen_average")
+    cfg = MockConfigEntry(domain="test")
+    cfg.add_to_hass(hass)
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=cfg.entry_id, identifiers={("test", "meter")})
+    dr.async_get(hass).async_update_device(dev.id, labels={"house_watch_ignore"})
+    phase = reg.async_get_or_create("sensor", "test", "pa", suggested_object_id="phase_a", device_id=dev.id)
+    plain = reg.async_get_or_create("binary_sensor", "test", "door", suggested_object_id="door")
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    for e in (avg, phase, plain):
+        hass.states.async_set(e.entity_id, "1")
+    assert w._info(avg.entity_id, hass.states.get(avg.entity_id)).excluded
+    assert w._info(phase.entity_id, hass.states.get(phase.entity_id)).excluded
+    assert not w._info(plain.entity_id, hass.states.get(plain.entity_id)).excluded

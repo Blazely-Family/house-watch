@@ -117,6 +117,18 @@ PLATE_MEMORY = 60
 FAMILIAR_PLATE_DAYS = 3  # a plate seen on this many days is a regular
 NUMERIC_MIN_CHANGE = 0.2  # and the value must be at least 20% away from the hour's normal
 BATCH_SIZE = 12
+# Helpers computed from other entities: watching them double-counts their sources.
+DERIVED_PLATFORMS = {
+    "group",
+    "min_max",
+    "integration",
+    "utility_meter",
+    "statistics",
+    "derivative",
+    "tod",
+    "threshold",
+    "trend",
+}
 SNAP_FOLDER = "house_watch"
 SNAP_KEEP = 40
 WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy"}
@@ -424,12 +436,19 @@ class Watcher:
         excluded = False
         area_id = device_id = None
         if entry is not None:
-            excluded = entry.platform == DOMAIN or entry.entity_category is not None or (label in entry.labels)
+            excluded = (
+                entry.platform == DOMAIN
+                or entry.platform in DERIVED_PLATFORMS
+                or entry.entity_category is not None
+                or label in entry.labels
+            )
             device_id = entry.device_id
             area_id = entry.area_id
-            if area_id is None and device_id:
-                device = dr.async_get(self.hass).async_get(device_id)
-                area_id = device.area_id if device else None
+            device = dr.async_get(self.hass).async_get(device_id) if device_id else None
+            if device is not None:
+                excluded = excluded or label in device.labels  # label a device to skip all of it
+                if area_id is None:
+                    area_id = device.area_id
         area_name = None
         if area_id:
             area = ar.async_get(self.hass).async_get_area(area_id)
