@@ -22,6 +22,7 @@ from .const import (
     CONF_ANNOUNCE_SCRIPT,
     CONF_CAMERAS,
     CONF_DARK_ENTITY,
+    CONF_GUST_SENSOR,
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
     CONF_KNOWN_PLATES,
@@ -29,9 +30,11 @@ from .const import (
     CONF_PERSONA,
     CONF_PERSONS,
     CONF_QUIET_AREAS,
+    CONF_RAIN_SENSOR,
     CONF_SPEAKERS,
     CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
+    CONF_WEATHER,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
     DOMAIN,
@@ -79,6 +82,15 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
             ),
             vol.Optional(CONF_ALARM_PANEL, description=opt(CONF_ALARM_PANEL)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="alarm_control_panel")
+            ),
+            vol.Optional(CONF_WEATHER, description=opt(CONF_WEATHER)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="weather")
+            ),
+            vol.Optional(CONF_RAIN_SENSOR, description=opt(CONF_RAIN_SENSOR)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="precipitation_intensity")
+            ),
+            vol.Optional(CONF_GUST_SENSOR, description=opt(CONF_GUST_SENSOR)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="wind_speed")
             ),
             vol.Optional(CONF_ANNOUNCE_SCRIPT, description=opt(CONF_ANNOUNCE_SCRIPT)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="script")

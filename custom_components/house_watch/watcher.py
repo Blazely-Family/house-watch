@@ -6,6 +6,7 @@ import asyncio
 import bisect
 import contextlib
 import logging
+import os
 import time
 import uuid
 from collections import deque
@@ -35,6 +36,7 @@ from .const import (
     CONF_ANNOUNCE_SCRIPT,
     CONF_CAMERAS,
     CONF_DARK_ENTITY,
+    CONF_GUST_SENSOR,
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
     CONF_KNOWN_PLATES,
@@ -42,9 +44,11 @@ from .const import (
     CONF_PERSONA,
     CONF_PERSONS,
     CONF_QUIET_AREAS,
+    CONF_RAIN_SENSOR,
     CONF_SPEAKERS,
     CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
+    CONF_WEATHER,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
     DOMAIN,
@@ -107,6 +111,28 @@ MAX_GUIDANCE = 50
 MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
+SINCE_VERSION = 2
+PLATE_VISIT_SECONDS = 15 * 60  # sightings this close together are one visit
+PLATE_MEMORY = 60
+FAMILIAR_PLATE_DAYS = 3  # a plate seen on this many days is a regular
+NUMERIC_MIN_CHANGE = 0.2  # and the value must be at least 20% away from the hour's normal
+BATCH_SIZE = 12
+# Helpers computed from other entities: watching them double-counts their sources.
+DERIVED_PLATFORMS = {
+    "group",
+    "min_max",
+    "integration",
+    "utility_meter",
+    "statistics",
+    "derivative",
+    "tod",
+    "threshold",
+    "trend",
+}
+SNAP_FOLDER = "house_watch"
+SNAP_KEEP = 40
+WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy"}
+KMH_PER = {"km/h": 1.0, "mph": 1.609, "m/s": 3.6, "kn": 1.852, "ft/s": 1.097}
 STALE_EVENT_SECONDS = 120  # an event entity reporting an older event is replaying it
 NOVEL_SECONDS = 7 * 24 * 3600  # an entity created more recently than this is new to the house
 
@@ -144,6 +170,8 @@ class Watcher:
         self.records: deque[Finding] = deque(maxlen=MAX_RECORDS)
         self.suppressed: dict[str, float] = {}  # dedupe_key -> until (0 = forever)
         self.plates: dict[str, int] = {}
+        self.plate_seen: dict[str, list[float]] = {}  # plate -> recent sighting times
+        self._snaps: dict[str, tuple[float, str]] = {}  # camera -> (when, media id) of an early snapshot
         self.timeline: deque[Observation] = deque()
         self.switches: dict[str, bool] = dict(SWITCHES)
         self.tunables: dict[str, float] = {k: v[0] for k, v in TUNABLES.items()}
@@ -181,6 +209,7 @@ class Watcher:
         # When each entity really entered its current state; HA's own
         # last_changed resets on every restart.
         self.since: dict[str, list[Any]] = {}  # entity_id -> [state, ts]
+        self._since_seeded = False
         # Self-monitoring
         self._health_bad_since: float | None = None
         self._health_announced: str = "ok"
@@ -211,11 +240,13 @@ class Watcher:
             self.records.append(Finding.from_dict(rec))
         self.suppressed = dict(data.get("suppressed", {}))
         self.plates = dict(data.get("plates", {}))
+        self.plate_seen = {k: list(v) for k, v in data.get("plate_seen", {}).items()}
         self.bank = PhraseBank.from_dict(data.get("bank"))
         self._fired = {k: list(v) for k, v in data.get("fired", {}).items()}
         self.guidance = list(data.get("guidance", []))
         self.changes = list(data.get("changes", []))
         self.since = {k: list(v) for k, v in data.get("since", {}).items()}
+        self._since_seeded = data.get("since_version") == SINCE_VERSION
         self._rules = self.rules
         self._rule_entities = {e for r in self._rules for e in r.entities}
 
@@ -239,8 +270,8 @@ class Watcher:
             )
         else:
             self.bootstrap_state = "done"
-            if "since" not in data:
-                # Installed before durations were kept: learn them once.
+            if data.get("since_version") != SINCE_VERSION:
+                # Durations not learned yet (or learned by an older, faulty pass): learn them once.
                 self._tasks.append(
                     self.entry.async_create_background_task(self.hass, self._seed_since(), "house_watch_since")
                 )
@@ -265,11 +296,13 @@ class Watcher:
             "records": [r.as_dict() for r in self.records],
             "suppressed": self.suppressed,
             "plates": self.plates,
+            "plate_seen": self.plate_seen,
             "bank": self.bank.to_dict(),
             "fired": self._fired,
             "guidance": self.guidance,
             "changes": self.changes[-MAX_CHANGES:],
             "since": self.since,
+            "since_version": SINCE_VERSION if self._since_seeded else 0,
         }
 
     def _save_later(self) -> None:
@@ -329,7 +362,63 @@ class Watcher:
         alarm = self._state(self.options.get(CONF_ALARM_PANEL))
         if alarm:
             ctx["alarm"] = alarm
+        weather = self._weather()
+        if weather:
+            ctx["weather"] = weather
         return ctx
+
+    def _number(self, entity_id: str | None) -> tuple[float, str] | None:
+        st = self.hass.states.get(entity_id or "")
+        if st is None:
+            return None
+        try:
+            return float(st.state), str(st.attributes.get("unit_of_measurement") or "")
+        except ValueError:
+            return None
+
+    def _rain_now(self) -> str | None:
+        """'raining 2.1 mm/h' when it is raining now, else None."""
+        if self.options.get(CONF_RAIN_SENSOR):
+            rate = self._number(self.options.get(CONF_RAIN_SENSOR))
+            return f"raining {rate[0]:g} {rate[1]}".strip() if rate and rate[0] > 0 else None
+        st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+        return st.state.replace("-", " ") if st is not None and st.state in WET_CONDITIONS else None
+
+    def _gust_kmh(self) -> float | None:
+        gust = self._number(self.options.get(CONF_GUST_SENSOR))
+        if gust is None:
+            st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+            value = st.attributes.get("wind_gust_speed") if st is not None else None
+            if not isinstance(value, (int, float)):
+                return None
+            gust = (float(value), str(st.attributes.get("wind_speed_unit") or ""))
+        return gust[0] * KMH_PER.get(gust[1], 1.0)
+
+    def _wet_or_windy(self) -> str | None:
+        """The weather, when it's the kind that makes an open door matter."""
+        parts = []
+        rain = self._rain_now()
+        if rain:
+            parts.append(rain)
+        gust = self._gust_kmh()
+        if gust is not None and gust >= self.tunables["windy_gust"]:
+            parts.append(f"gusts {gust:.0f} km/h")
+        return ", ".join(parts) or None
+
+    def _weather(self) -> str | None:
+        """Current weather in a few words, for prompts."""
+        parts = []
+        st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+        if st is not None and st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            parts.append(f"forecast {st.state.replace('-', ' ')}")
+            if st.attributes.get("temperature") is not None:
+                parts.append(f"{st.attributes['temperature']}{st.attributes.get('temperature_unit', '')}")
+        if self.options.get(CONF_RAIN_SENSOR):
+            parts.append(self._rain_now() or "not raining now")
+        gust = self._gust_kmh()
+        if gust is not None:
+            parts.append(f"gusts {gust:.0f} km/h")
+        return ", ".join(parts) or None
 
     def _person_for_user(self, user_id: str) -> str | None:
         for st in self.hass.states.async_all("person"):
@@ -347,12 +436,19 @@ class Watcher:
         excluded = False
         area_id = device_id = None
         if entry is not None:
-            excluded = entry.platform == DOMAIN or entry.entity_category is not None or (label in entry.labels)
+            excluded = (
+                entry.platform == DOMAIN
+                or entry.platform in DERIVED_PLATFORMS
+                or entry.entity_category is not None
+                or label in entry.labels
+            )
             device_id = entry.device_id
             area_id = entry.area_id
-            if area_id is None and device_id:
-                device = dr.async_get(self.hass).async_get(device_id)
-                area_id = device.area_id if device else None
+            device = dr.async_get(self.hass).async_get(device_id) if device_id else None
+            if device is not None:
+                excluded = excluded or label in device.labels  # label a device to skip all of it
+                if area_id is None:
+                    area_id = device.area_id
         area_name = None
         if area_id:
             area = ar.async_get(self.hass).async_get_area(area_id)
@@ -421,6 +517,10 @@ class Watcher:
             colour = (new.attributes.get("attributes") or {}).get("color", {})
             if isinstance(colour, dict) and colour.get("val"):
                 attrs["colour"] = colour["val"]
+            if attrs.get("license_plate"):
+                owner = self._known_plates().get(_norm_plate(attrs["license_plate"]))
+                if owner:
+                    attrs["vehicle_of"] = owner
             value = str(new.attributes.get("event_type") or "event")
 
         obs = Observation(
@@ -473,9 +573,12 @@ class Watcher:
         except ValueError:
             return
         z = self.baseline.value_zscore(obs.entity_id, value, now_dt)
+        mean = self.baseline.value_mean(obs.entity_id, now_dt)
         self.baseline.add_value(obs.entity_id, value, now_dt)
-        if z is None or abs(z) < 4:
+        if z is None or abs(z) < 4 or mean is None:
             return
+        if abs(value - mean) < max(abs(mean) * NUMERIC_MIN_CHANGE, 1.0):
+            return  # a steady sensor ticking by one unit isn't news
         last = self._zscore_flagged.get(obs.entity_id, 0)
         if obs.ts - last < 3600:
             return
@@ -483,6 +586,10 @@ class Watcher:
         self._queue_candidate(
             obs, [f"value {value:g} is {z:+.1f} standard deviations from normal for this hour"], Evidence()
         )
+
+    def _known_plates(self) -> dict[str, str]:
+        """Known plates, each mapped to whose vehicle it is ('' when unnamed)."""
+        return parse_known_plates(str(self.options.get(CONF_KNOWN_PLATES, "")))
 
     def _assess(self, obs: Observation, rarity: float | None, novel: bool) -> tuple[list[str], Evidence]:
         """Why this observation might matter. Empty list = routine."""
@@ -503,16 +610,16 @@ class Watcher:
             reasons.append("activity detected while everyone is away")
         plate = obs.attrs.get("license_plate")
         if plate:
-            norm = "".join(ch for ch in str(plate).upper() if ch.isalnum())
-            known = {
-                "".join(ch for ch in p.upper() if ch.isalnum())
-                for p in str(self.options.get(CONF_KNOWN_PLATES, "")).replace(",", "\n").splitlines()
-                if p.strip()
-            }
+            norm = _norm_plate(plate)
+            known = self._known_plates()
             seen = self.plates.get(norm, 0)
             self.plates[norm] = seen + 1
-            if norm not in known:
-                reasons.append(f"vehicle plate not on the known list (seen {seen} times before)")
+            times = self.plate_seen.get(norm, [])
+            this_visit = bool(times) and obs.ts - times[-1] < PLATE_VISIT_SECONDS
+            days = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in times}
+            self.plate_seen[norm] = [*times, obs.ts][-PLATE_MEMORY:]
+            if norm not in known and not this_visit and len(days) < FAMILIAR_PLATE_DAYS:
+                reasons.append(f"vehicle plate not on the known list (seen on {len(days)} earlier days)")
         return reasons, evidence
 
     # ------------------------------------------------------------------
@@ -588,20 +695,26 @@ class Watcher:
 
     def _queue_candidate(self, obs: Observation, reasons: list[str], evidence: Evidence) -> None:
         self._pending.append((obs, reasons, evidence))
+        for cam, _kind in self._looks_for([(obs, reasons, evidence)]):
+            last = self._snaps.get(cam)
+            if last is None or obs.ts - last[0] > 15:
+                self.hass.async_create_task(self._snap(cam), eager_start=True)
         if self._flush_unsub is None:
             self._flush_unsub = async_call_later(self.hass, COALESCE_SECONDS, self._flush)
 
     @callback
     def _flush(self, _now: datetime) -> None:
         self._flush_unsub = None
-        items, self._pending = self._pending, []
-        if not items:
-            return
-        items = items[:12]
-        urgent = any(is_presence(o) or "license_plate" in o.attrs or "away" in " ".join(r) for o, r, _ in items)
-        looks = self._looks_for(items)
-        priority = 0 if looks else (1 if urgent else 3)
-        self._queue.put_nowait(_Job(priority=priority, created=time.time(), kind="triage", items=items, looks=looks))
+        pending, self._pending = self._pending, []
+        # A busy burst becomes several judgements, never a truncated one.
+        for start in range(0, len(pending), BATCH_SIZE):
+            items = pending[start : start + BATCH_SIZE]
+            urgent = any(is_presence(o) or "license_plate" in o.attrs or "away" in " ".join(r) for o, r, _ in items)
+            looks = self._looks_for(items)
+            priority = 0 if looks else (1 if urgent else 3)
+            self._queue.put_nowait(
+                _Job(priority=priority, created=time.time(), kind="triage", items=items, looks=looks)
+            )
         self.notify_entities()
 
     def _cameras(self) -> dict[str, tuple[str | None, str | None]]:
@@ -651,7 +764,7 @@ class Watcher:
         if not lines:
             self._last_review_sig = None
             return
-        sig = "|".join(sorted(ids))
+        sig = "|".join(sorted(ids)) + f"|{self._wet_or_windy()}"
         if sig == self._last_review_sig:
             return
         self._last_review_sig = sig
@@ -683,13 +796,15 @@ class Watcher:
             return False
         return (dt_util.utcnow() - created).total_seconds() < NOVEL_SECONDS
 
-    def recent_activity(self, minutes: float) -> list[dict[str, Any]]:
-        """What changed recently, newest first."""
+    def recent_activity(self, minutes: float, *, readings: bool = False) -> list[dict[str, Any]]:
+        """What changed recently, newest first. Numeric readings only if asked."""
         cutoff = time.time() - minutes * 60
         out = []
         for obs in reversed(self.timeline):
             if obs.ts < cutoff:
                 break
+            if obs.domain == "sensor" and not readings:
+                continue
             out.append({"ts": obs.ts, "entity_id": obs.entity_id, "what": obs.short()})
         return out
 
@@ -699,6 +814,7 @@ class Watcher:
         floor = self.tunables["long_running_minutes"] * 60
         lines: list[str] = []
         ids: list[str] = []
+        wet = self._wet_or_windy()
         for st in self.hass.states.async_all():
             if st.domain not in WATCHED_DOMAINS or st.domain in {"sensor", "event", "person"}:
                 continue
@@ -710,6 +826,11 @@ class Watcher:
             if st.domain == "binary_sensor" and info.device_class in ("motion", "occupancy", "presence", None):
                 continue
             elapsed = now - self._since_ts(st)
+            if wet and info.device_class in OPENING_DEVICE_CLASSES and st.domain in ("binary_sensor", "cover"):
+                # Weather turned: every open door, window and gate is worth a look.
+                lines.append(f"{st.entity_id} — {info.name}: {st.state} for {int(elapsed / 60)} min, in {wet}")
+                ids.append(st.entity_id)
+                continue
             if elapsed >= ALWAYS_ON_SECONDS and not self.baseline.durations.get(st.entity_id, {}).get(st.state):
                 continue  # never seen it leave this state: that's just how it is
             typical = self.baseline.typical_duration(st.entity_id, st.state)
@@ -748,13 +869,14 @@ class Watcher:
         return bool(self.switches["llm_triage"] and self.options.get(CONF_AI_TASK_ENTITY))
 
     async def _run_job(self, job: _Job) -> None:
-        stale = time.time() - job.created > self.tunables["stale_after"] + COALESCE_SECONDS
-        if not self._llm_ready() or (stale and job.priority > 1 and job.kind != "bank"):
+        if not self._llm_ready():
             if job.kind == "triage":
-                self._fallback(job, "LLM off or request went stale")
+                self._fallback(job, "LLM off")
             return
         if job.kind == "triage":
-            await self._triage(job)
+            # Late judgements still happen and are recorded, but aren't spoken:
+            # "someone's at the door" five minutes on helps nobody.
+            await self._triage(job, late=time.time() - job.created > self.tunables["stale_after"] + COALESCE_SECONDS)
         elif job.kind == "bank":
             await self._build_bank()
         else:
@@ -832,16 +954,36 @@ class Watcher:
         self.last_llm_latency = round(time.monotonic() - started, 2)
         return (resp or {}).get("data")
 
+    async def _snap(self, camera: str) -> None:
+        """Keep a frame from the moment of detection; by the time the model looks, it may be gone."""
+        base = self.hass.config.media_dirs.get("local")
+        if not base or not self.hass.services.has_service("camera", "snapshot"):
+            return
+        now = time.time()
+        name = f"{camera.split('.', 1)[1]}-{int(now)}.jpg"
+        folder = os.path.join(base, SNAP_FOLDER)
+        try:
+            await self.hass.async_add_executor_job(_prepare_snap_folder, folder)
+            await self.hass.services.async_call(
+                "camera", "snapshot", {"entity_id": camera, "filename": os.path.join(folder, name)}, blocking=True
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("House Watch couldn't keep a snapshot from %s", camera, exc_info=True)
+            return
+        self._snaps[camera] = (now, f"media-source://media_source/local/{SNAP_FOLDER}/{name}")
+
     async def _look(self, camera: str, kind: str) -> dict[str, Any] | None:
         """One snapshot through one allowed camera, described by the VLM."""
         st = self.hass.states.get(camera)
         name = st.name if st else camera
         started = time.monotonic()
+        snap = self._snaps.get(camera)
+        media = snap[1] if snap and time.time() - snap[0] < 120 else f"media-source://camera/{camera}"
         answer = await self._ask(
             "House Watch look",
             vision_instructions(kind, name, {"time": dt_util.now().strftime("%H:%M"), "dark": self.dark}),
             struct=vision_structure(),
-            attachments=[{"media_content_id": f"media-source://camera/{camera}", "media_content_type": "image/jpeg"}],
+            attachments=[{"media_content_id": media, "media_content_type": "image/jpeg"}],
             timeout=VISION_TIMEOUT,
         )
         seen = validate_vision(answer)
@@ -851,7 +993,7 @@ class Watcher:
         self.last_seen = seen | {"ts": time.time()}
         return seen
 
-    async def _triage(self, job: _Job) -> None:
+    async def _triage(self, job: _Job, *, late: bool = False) -> None:
         seen: list[dict[str, Any]] = []
         if job.looks:
             results = await asyncio.gather(*(self._look(cam, kind) for cam, kind in job.looks))
@@ -900,8 +1042,9 @@ class Watcher:
                 "seen": seen,
             },
             default_ids=[o.entity_id for o, _, _ in job.items],
+            late=late,
         )
-        if finding is not None and seen:
+        if finding is not None and seen and not late:
             await self._talk_back(finding, seen)
 
     async def _review(self, job: _Job) -> None:
@@ -931,6 +1074,7 @@ class Watcher:
         rarity: float | None,
         evidence: dict[str, Any],
         default_ids: list[str],
+        late: bool = False,
     ) -> Finding | None:
         # Ignores are still recorded in shadow mode so the household can see what it skipped.
         if verdict["verdict"] == SEVERITY_IGNORE and not self.switches["shadow_mode"]:
@@ -950,7 +1094,7 @@ class Watcher:
             llm={"latency_s": self.last_llm_latency},
             shadow=self.switches["shadow_mode"],
         )
-        self._emit(finding, from_llm=True)
+        self._emit(finding, from_llm=True, late=late)
         return finding
 
     # ------------------------------------------------------------------
@@ -965,7 +1109,7 @@ class Watcher:
             used = 0
         return int(self.tunables["speak_budget"]) - used
 
-    def _emit(self, finding: Finding, *, from_llm: bool, reminder: bool = False) -> None:
+    def _emit(self, finding: Finding, *, from_llm: bool, reminder: bool = False, late: bool = False) -> None:
         now = finding.ts
         until = self.suppressed.get(finding.dedupe_key)
         if until is not None and (until == 0 or until > now):
@@ -982,6 +1126,8 @@ class Watcher:
                 budget_left=self._budget_left(),
                 shadow=self.switches["shadow_mode"],
             )
+            if late and r.panels:
+                r = Route(panels=False, phones=True, advisory=True, reason=f"{r.reason}; late, so not spoken")
             finding.delivery = {"panels": r.panels, "phones": r.phones, "advisory": r.advisory, "reason": r.reason}
             if r.panels or r.phones or r.advisory:
                 self._cooldowns[finding.dedupe_key] = now
@@ -1579,6 +1725,7 @@ class Watcher:
             self.bootstrap_state = "failed (learning live)"
         else:
             self.bootstrap_state = "done"
+            await self._seed_since()
         self.baseline.built_at = time.time()
         self._save_later()
         self.notify_entities()
@@ -1606,6 +1753,7 @@ class Watcher:
         _persons, wanted = self._history_entities()
         wanted = [e for e in wanted if not e.startswith("sensor.")]
         end = dt_util.utcnow()
+        last: dict[str, list[Any]] = {}  # entity_id -> [state, when it last changed]
         try:
             for day in range(BASELINE_DAYS, 0, -1):
                 start = end - timedelta(days=day)
@@ -1625,11 +1773,21 @@ class Watcher:
                 for entity_id, items in states.items():
                     for raw in items:
                         ts, state = _history_point(raw)
-                        self._note_since(entity_id, state, ts)
+                        if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                            continue  # outages and restarts don't end a state
+                        cur = last.get(entity_id)
+                        if cur is None or cur[0] != state:
+                            last[entity_id] = [state, ts]
                 await asyncio.sleep(0)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("House Watch couldn't learn state durations from history")
             return
+        # History is the authority, unless the entity has moved on since.
+        for entity_id, (state, ts) in last.items():
+            st = self.hass.states.get(entity_id)
+            if st is not None and st.state == state:
+                self.since[entity_id] = [state, ts]
+        self._since_seeded = True
         self._save_later()
 
     def _learn_history(self, states: dict[str, list[Any]], persons: list[str]) -> None:
@@ -1664,8 +1822,6 @@ class Watcher:
                 if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     prev = None
                     continue
-                if domain != "sensor":
-                    self._note_since(entity_id, state, ts)
                 dt = dt_util.as_local(dt_util.utc_from_timestamp(ts))
                 if domain == "sensor":
                     if info.device_class in NUMERIC_DEVICE_CLASSES:
@@ -1705,7 +1861,41 @@ def _history_point(s: Any) -> tuple[float, str]:
     return ts, str(s.get("state"))
 
 
+def _norm_plate(plate: Any) -> str:
+    """Upper-case a plate and drop spaces and punctuation."""
+    return "".join(ch for ch in str(plate).upper() if ch.isalnum())
+
+
+def parse_known_plates(text: str) -> dict[str, str]:
+    """Read the Known plates option.
+
+    One vehicle per line: ``ABC123, ABC1Z3 = Name``. Every plate before the
+    ``=`` (commas between them) belongs to that name, so a camera's usual
+    misreads can sit next to the real plate. A line without ``=`` is a list
+    of plates with no name.
+    """
+    known: dict[str, str] = {}
+    for line in text.splitlines():
+        plates, _, name = line.partition("=")
+        for plate in plates.split(","):
+            norm = _norm_plate(plate)
+            if norm:
+                known[norm] = name.strip()
+    return known
+
+
 def _stale_event(state: str, now: float) -> bool:
     """An event entity's state is when the event happened; old ones are replays."""
     when = dt_util.parse_datetime(state)
     return when is None or now - when.timestamp() > STALE_EVENT_SECONDS
+
+
+def _prepare_snap_folder(folder: str) -> None:
+    """Make the snapshot folder and keep only the newest few frames."""
+    os.makedirs(folder, exist_ok=True)
+    files = sorted(
+        (f for f in os.listdir(folder) if f.endswith(".jpg")), key=lambda f: os.path.getmtime(os.path.join(folder, f))
+    )
+    for f in files[:-SNAP_KEEP]:
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(folder, f))

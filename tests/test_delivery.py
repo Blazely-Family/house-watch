@@ -356,3 +356,250 @@ async def test_restored_and_stale_events_are_not_activity(hass: HomeAssistant) -
     )
     await hass.async_block_till_done()
     assert [o for o in w.timeline if o.entity_id == "event.gate_vehicle"]
+
+
+async def test_weather_reaches_the_judgement(hass: HomeAssistant) -> None:
+    hass.states.async_set(
+        "weather.home",
+        "pouring",
+        {
+            "temperature": 11,
+            "temperature_unit": "°C",
+            "wind_speed": 30,
+            "wind_gust_speed": 55,
+            "wind_speed_unit": "km/h",
+        },
+    )
+    entry = await _setup(hass, options={"weather": "weather.home"})
+    assert entry.runtime_data._context()["weather"] == "forecast pouring, 11°C, gusts 55 km/h"
+
+
+async def test_open_doors_are_reviewed_when_it_rains(hass: HomeAssistant) -> None:
+    hass.states.async_set("weather.home", "sunny", {"wind_gust_speed": 10, "wind_speed_unit": "km/h"})
+    hass.states.async_set("binary_sensor.back_door", "on", {"device_class": "door"})
+    entry = await _setup(hass, options={"weather": "weather.home"})
+    w = entry.runtime_data
+    assert "binary_sensor.back_door" not in w._long_running()[1]
+    hass.states.async_set("weather.home", "pouring", {"wind_gust_speed": 10, "wind_speed_unit": "km/h"})
+    assert "binary_sensor.back_door" in w._long_running()[1]
+    hass.states.async_set("weather.home", "cloudy", {"wind_gust_speed": 70, "wind_speed_unit": "km/h"})
+    assert "binary_sensor.back_door" in w._long_running()[1]
+
+
+async def test_live_sensors_beat_the_forecast(hass: HomeAssistant) -> None:
+    hass.states.async_set("weather.home", "rainy", {})  # a daily forecast icon, not rain now
+    hass.states.async_set("sensor.rain_rate", "0.0", {"unit_of_measurement": "mm/h"})
+    hass.states.async_set("sensor.gust", "10", {"unit_of_measurement": "m/s"})  # 36 km/h
+    hass.states.async_set("binary_sensor.back_door", "on", {"device_class": "door"})
+    opts = {"weather": "weather.home", "rain_sensor": "sensor.rain_rate", "gust_sensor": "sensor.gust"}
+    entry = await _setup(hass, options=opts)
+    w = entry.runtime_data
+    assert w._wet_or_windy() is None
+    hass.states.async_set("sensor.rain_rate", "1.4", {"unit_of_measurement": "mm/h"})
+    assert w._wet_or_windy() == "raining 1.4 mm/h"
+    hass.states.async_set("sensor.rain_rate", "0.0", {"unit_of_measurement": "mm/h"})
+    hass.states.async_set("sensor.gust", "20", {"unit_of_measurement": "m/s"})  # 72 km/h
+    assert w._wet_or_windy() == "gusts 72 km/h"
+    assert "binary_sensor.back_door" in w._long_running()[1]
+
+
+async def test_vision_uses_the_frame_from_the_moment_of_detection(hass: HomeAssistant, tmp_path) -> None:
+    snaps = async_mock_service(hass, "camera", "snapshot")
+    hass.config.media_dirs = {"local": str(tmp_path)}
+    hass.states.async_set("ai_task.test", "ok")
+    reg = er.async_get(hass)
+    area = ar.async_get(hass).async_create("Drive")
+    reg.async_get_or_create("camera", "test", "drive", suggested_object_id="drive")
+    reg.async_update_entity("camera.drive", area_id=area.id)
+    hass.states.async_set("camera.drive", "idle")
+    plate = reg.async_get_or_create("event", "test", "drive_v", suggested_object_id="drive_vehicle")
+    reg.async_update_entity(plate.entity_id, area_id=area.id)
+    hass.states.async_set(plate.entity_id, "unknown")
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.test", "cameras": ["camera.drive"]})
+    w = entry.runtime_data
+    hass.states.async_set(
+        plate.entity_id, dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "XYZ123"}
+    )
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+    assert snaps and snaps[0].data["filename"].startswith(str(tmp_path))
+    media = w._snaps["camera.drive"][1]
+    assert media.startswith("media-source://media_source/local/house_watch/drive-")
+
+
+async def test_regular_plates_and_repeat_sightings_are_not_news(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.models import Observation
+
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    now = time.time()
+
+    def reasons(ts):
+        obs = Observation(
+            ts=ts,
+            entity_id="event.v",
+            domain="event",
+            name="V",
+            old=None,
+            new="detected",
+            attrs={"license_plate": "ABC123"},
+        )
+        return [r for r in w._assess(obs, None, False)[0] if "plate" in r]
+
+    assert reasons(now - 3 * 86400)  # first ever: news
+    assert not reasons(now - 3 * 86400 + 60)  # same visit
+    assert reasons(now - 2 * 86400)  # second day
+    assert reasons(now - 86400)  # third day
+    assert not reasons(now)  # seen on three earlier days: a regular
+
+
+async def test_tiny_changes_on_steady_sensors_are_not_flagged(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    now_dt = dt_util.now()
+    for i in range(40):
+        w.baseline.add_value("sensor.ams_humidity", 39 + (i % 2) * 0.1, now_dt)
+    hass.states.async_set("sensor.ams_humidity", "39", {"device_class": "humidity"})
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.ams_humidity", "38", {"device_class": "humidity"})
+    await hass.async_block_till_done()
+    assert not w._pending
+    hass.states.async_set("sensor.ams_humidity", "70", {"device_class": "humidity"})
+    await hass.async_block_till_done()
+    assert w._pending
+    assert all(i["entity_id"] != "sensor.ams_humidity" for i in w.recent_activity(5))
+    assert any(i["entity_id"] == "sensor.ams_humidity" for i in w.recent_activity(5, readings=True))
+
+
+async def test_chat_knows_who_it_is_talking_to_and_what_triggered_findings(
+    hass: HomeAssistant, hass_admin_user
+) -> None:
+    from custom_components.house_watch.models import Finding
+
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    w.records.append(
+        Finding(
+            id="h1",
+            ts=time.time(),
+            source="triage",
+            severity="advise",
+            headline="Someone left a door open?",
+            reason="r",
+            dedupe_key="k",
+            profile="home",
+            evidence={"items": ["sensor.ams_humidity — AMS Humidity: 39 -> 38. Flagged because: odd value."]},
+            shadow=True,
+        )
+    )
+    ctx = llm.LLMContext(
+        platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
+    )
+    api = await llm.async_get_api(hass, DOMAIN, ctx)
+    assert f"You are talking to {hass_admin_user.name}." in api.api_prompt
+    recent = await _call(api, llm.ToolInput("house_watch_recent", {}))
+    assert "sensor.ams_humidity" in recent["findings"][-1]["triggered_by"][0]
+
+
+async def test_busy_bursts_are_split_not_truncated_and_activity_pages(hass: HomeAssistant, hass_admin_user) -> None:
+    from custom_components.house_watch.models import Evidence, Observation
+
+    hass.states.async_set("ai_task.test", "ok")
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.test"})
+    w = entry.runtime_data
+    for i in range(50):
+        obs = Observation(
+            ts=time.time(), entity_id=f"binary_sensor.d{i}", domain="binary_sensor", name=f"D{i}", old="off", new="on"
+        )
+        w._pending.append((obs, ["rare"], Evidence()))
+        w.timeline.append(obs)
+    w._flush(None)
+    jobs = [w._queue.get_nowait() for _ in range(w._queue.qsize())]
+    assert sum(len(j.items) for j in jobs) == 50 and len(jobs) == 5
+    ctx = llm.LLMContext(
+        platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
+    )
+    api = await llm.async_get_api(hass, DOMAIN, ctx)
+    first = await _call(api, llm.ToolInput("house_watch_activity", {}))
+    assert first["total"] == 50 and len(first["changes"]) == 40 and first["more"] == 10
+    nxt = await _call(api, llm.ToolInput("house_watch_activity", {"offset": first["next_offset"]}))
+    assert len(nxt["changes"]) == 10 and nxt["more"] == 0
+
+
+async def test_late_judgements_are_not_spoken(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.models import Finding
+
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    w.switches["shadow_mode"] = False
+    w.switches["speak"] = True
+
+    def finding(key):
+        return Finding(
+            id=key,
+            ts=time.time(),
+            source="triage",
+            severity="alert",
+            headline="h",
+            reason="r",
+            dedupe_key=key,
+            profile="home",
+        )
+
+    late = finding("late")
+    w._emit(late, from_llm=True, late=True)
+    assert late.delivery["panels"] is False and late.delivery["phones"] and "not spoken" in late.delivery["reason"]
+    on_time = finding("on_time")
+    w._emit(on_time, from_llm=True)
+    assert on_time.delivery["panels"] is True
+
+
+async def test_derived_helpers_and_labelled_devices_are_skipped(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    reg = er.async_get(hass)
+    avg = reg.async_get_or_create("sensor", "min_max", "avg", suggested_object_id="kitchen_average")
+    cfg = MockConfigEntry(domain="test")
+    cfg.add_to_hass(hass)
+    dev = dr.async_get(hass).async_get_or_create(config_entry_id=cfg.entry_id, identifiers={("test", "meter")})
+    dr.async_get(hass).async_update_device(dev.id, labels={"house_watch_ignore"})
+    phase = reg.async_get_or_create("sensor", "test", "pa", suggested_object_id="phase_a", device_id=dev.id)
+    plain = reg.async_get_or_create("binary_sensor", "test", "door", suggested_object_id="door")
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    for e in (avg, phase, plain):
+        hass.states.async_set(e.entity_id, "1")
+    assert w._info(avg.entity_id, hass.states.get(avg.entity_id)).excluded
+    assert w._info(phase.entity_id, hass.states.get(phase.entity_id)).excluded
+    assert not w._info(plain.entity_id, hass.states.get(plain.entity_id)).excluded
+
+
+async def test_known_plates_take_misreads_and_names(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.models import Observation
+    from custom_components.house_watch.watcher import parse_known_plates
+
+    known = parse_known_plates("ABC123, abc-1z3 = Sam's ute\nXYZ789\nQRS1, QRS2")
+    assert known == {"ABC123": "Sam's ute", "ABC1Z3": "Sam's ute", "XYZ789": "", "QRS1": "", "QRS2": ""}
+
+    entry = await _setup(hass, options={"known_plates": "ABC123, ABC1Z3 = Sam's ute"})
+    w = entry.runtime_data
+    obs = Observation(
+        ts=time.time(),
+        entity_id="event.v",
+        domain="event",
+        name="V",
+        old=None,
+        new="detected",
+        attrs={"license_plate": "ABC 1Z3"},
+    )
+    assert not [r for r in w._assess(obs, None, False)[0] if "plate" in r]
+
+    hass.states.async_set("event.drive_vehicle", "unknown")
+    await hass.async_block_till_done()
+    hass.states.async_set(
+        "event.drive_vehicle", dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "ABC1Z3"}
+    )
+    await hass.async_block_till_done()
+    seen = [o for o in w.timeline if o.entity_id == "event.drive_vehicle"]
+    assert seen and seen[-1].attrs["vehicle_of"] == "Sam's ute"
+    assert "vehicle_of=Sam's ute" in seen[-1].short()

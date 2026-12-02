@@ -9,6 +9,9 @@
           "dark_entity": "Darkness sensor",
           "persons": "People",
           "alarm_panel": "Alarm panel",
+          "weather": "Weather",
+          "rain_sensor": "Rain rate sensor",
+          "gust_sensor": "Wind gust sensor",
           "announce_script": "Announcement script",
           "tts_entity": "Text-to-speech",
           "speakers": "Speakers",
@@ -26,6 +29,9 @@
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
+          "weather": "Optional. Current conditions and wind are given to every judgement, so open doors in rain or wind can be noticed. Forecast conditions are only used for rain when no rain sensor is set.",
+          "rain_sensor": "Optional. A live rain rate (e.g. a weather station). Any rain puts open doors, windows and gates up for review.",
+          "gust_sensor": "Optional. Live wind gusts. Gusts at or above the Windy gust setting put open doors, windows and gates up for review.",
           "announce_script": "Optional script with a 'message' field that speaks on your panels. House Watch also passes a 'speakers' list when it wants specific panels; a script that ignores it announces everywhere.",
           "tts_entity": "TTS entity for announcements when no script is set.",
           "speakers": "Media players House Watch can announce on. It picks the ones near the latest motion, and widens out if nobody acknowledges an alert.",
@@ -33,7 +39,7 @@
           "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
           "persona": "How headlines should sound. Alerts stay factual whatever this says.",
           "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
-          "known_plates": "One per line. Stored only in Home Assistant.",
+          "known_plates": "One vehicle per line, such as \"ABC123, ABC1Z3 = Sam's ute\". Put the camera's usual misreads before the = too. The name is optional. Stored only in Home Assistant.",
           "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
           "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
           "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
@@ -60,6 +66,9 @@
           "dark_entity": "Darkness sensor",
           "persons": "People",
           "alarm_panel": "Alarm panel",
+          "weather": "Weather",
+          "rain_sensor": "Rain rate sensor",
+          "gust_sensor": "Wind gust sensor",
           "announce_script": "Announcement script",
           "tts_entity": "Text-to-speech",
           "speakers": "Speakers",
@@ -77,6 +86,9 @@
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
+          "weather": "Optional. Current conditions and wind are given to every judgement, so open doors in rain or wind can be noticed. Forecast conditions are only used for rain when no rain sensor is set.",
+          "rain_sensor": "Optional. A live rain rate (e.g. a weather station). Any rain puts open doors, windows and gates up for review.",
+          "gust_sensor": "Optional. Live wind gusts. Gusts at or above the Windy gust setting put open doors, windows and gates up for review.",
           "announce_script": "Optional script with a 'message' field that speaks on your panels. House Watch also passes a 'speakers' list when it wants specific panels; a script that ignores it announces everywhere.",
           "tts_entity": "TTS entity for announcements when no script is set.",
           "speakers": "Media players House Watch can announce on. It picks the ones near the latest motion, and widens out if nobody acknowledges an alert.",
@@ -84,7 +96,7 @@
           "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
           "persona": "How headlines should sound. Alerts stay factual whatever this says.",
           "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
-          "known_plates": "One per line. Stored only in Home Assistant.",
+          "known_plates": "One vehicle per line, such as \"ABC123, ABC1Z3 = Sam's ute\". Put the camera's usual misreads before the = too. The name is optional. Stored only in Home Assistant.",
           "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
           "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
           "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
@@ -268,13 +280,16 @@
         "name": "Daily speaking budget"
       },
       "stale_after": {
-        "name": "Drop stale requests after"
+        "name": "Don't speak judgements later than"
       },
       "long_running_minutes": {
         "name": "Long-running threshold"
       },
       "escalate_after": {
         "name": "Escalate after"
+      },
+      "windy_gust": {
+        "name": "Windy gust"
       }
     },
     "select": {

@@ -26,12 +26,20 @@ if TYPE_CHECKING:
     from .watcher import Watcher
 
 RULE_SNOOZE_MAX_HOURS = 24
+ACTIVITY_PAGE = 40
 
 API_PROMPT = """\
 You are the voice of House Watch, which watches this home's sensors and
 cameras and decides what to tell the household. Use the House Watch tools
-to answer questions about what it noticed, said or skipped, and why. Answer
-from the records only; if a record doesn't say, say you don't know.
+to answer questions about what it noticed, said or skipped, and why.
+Answer from the records only. Every finding lists what triggered it
+(entity id, what changed, why it was flagged): when asked why or how,
+quote those triggers and the reason exactly, and call house_watch_explain
+for the full evidence. Never invent sensors, doors, causes or links that
+the records don't contain; if a record doesn't say, say you don't know.
+Findings are separate judgements: don't present them as one story unless
+a record links them. A headline is the model's guess at the time and can
+be wrong; the triggers are the facts.
 When someone asks it to stop, change or remember something, first call the
 tool without confirmed to get a preview, tell them exactly what will change,
 and only call again with confirmed=true after they say yes. Prefer the
@@ -106,6 +114,7 @@ class RecentFindings(_Base):
                     "when": _local(rec.ts),
                     "severity": rec.severity,
                     "said": rec.headline,
+                    "triggered_by": [str(i)[:220] for i in (rec.evidence or {}).get("items", [])][:4],
                     "sent": _sent(rec)[0],
                     "delivery": _sent(rec)[1],
                     "shadow": rec.shadow,
@@ -156,16 +165,33 @@ class Status(_Base):
 class RecentActivity(_Base):
     name = "house_watch_activity"
     description = (
-        "List what changed state in the house recently (doors, locks, lights, motion, devices), "
-        "newest first, whether or not House Watch thought it mattered. Covers the last 2 hours at most."
+        "List what changed state in the house recently (doors, locks, covers, lights, motion, camera "
+        "detections), newest first, whether or not House Watch thought it mattered. Covers the last 2 hours "
+        "at most. Numeric readings such as power or temperature are left out unless include_readings is true. "
+        "Results come in pages; if 'more' is above 0, say so and call again with the given next_offset."
     )
     parameters = vol.Schema(
-        {vol.Optional("minutes", default=30): vol.All(vol.Coerce(float), vol.Range(min=1, max=120))}
+        {
+            vol.Optional("minutes", default=30): vol.All(vol.Coerce(float), vol.Range(min=1, max=120)),
+            vol.Optional("include_readings", default=False): bool,
+            vol.Optional("offset", default=0): vol.All(vol.Coerce(int), vol.Range(min=0)),
+        }
     )
 
     async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
-        items = self.watcher.recent_activity(tool_input.tool_args.get("minutes", 30))
-        return {"changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in items[:40]]}
+        args = tool_input.tool_args
+        items = self.watcher.recent_activity(args.get("minutes", 30), readings=args.get("include_readings", False))
+        offset = args.get("offset", 0)
+        page = items[offset : offset + ACTIVITY_PAGE]
+        more = max(0, len(items) - offset - len(page))
+        out: dict[str, Any] = {
+            "total": len(items),
+            "changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in page],
+            "more": more,
+        }
+        if more:
+            out["next_offset"] = offset + len(page)
+        return out
 
 
 class AddGuidance(_Base):
@@ -281,4 +307,8 @@ class HouseWatchAPI(llm.API):
             Silence(self.watcher),
             Undo(self.watcher),
         ]
-        return llm.APIInstance(api=self, api_prompt=API_PROMPT, llm_context=llm_context, tools=tools)
+        prompt = API_PROMPT
+        who = await _user_name(self.hass, llm_context)
+        if who and llm_context.context and who != llm_context.context.user_id:
+            prompt += f"You are talking to {who}. Records that name {who} are about them.\n"
+        return llm.APIInstance(api=self, api_prompt=prompt, llm_context=llm_context, tools=tools)

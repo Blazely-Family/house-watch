@@ -25,7 +25,8 @@ unusual for the time and who is home; things left open, on or running much
 longer than usual; and combinations that waste energy or cause harm, such
 as heating or cooling running with an opening open nearby. Ignore routine
 activity, things that are normal for this time of day, and anything the
-house notes or past feedback say is normal.
+house notes or past feedback say is normal. A vehicle with vehicle_of set
+is one the owners know; call it by that name, not "unfamiliar".
 
 Verdicts: ignore (not worth recording), log (record quietly), advise (show
 on the household's advisory list), alert (speak it now). Use alert only

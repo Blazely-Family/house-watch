@@ -6,10 +6,10 @@ A Home Assistant integration that keeps an eye on the whole house and tells you 
 
 ## How it works
 
-1. **Watches everything.** Every state change in the common device domains is observed. There is no opt-in list. Entities carrying the ignore label (default `house_watch_ignore`), diagnostic and config entities, and House Watch's own entities are skipped. Numeric sensors are judged by value against their normal for the hour, not on every tick.
+1. **Watches everything.** Every state change in the common device domains is observed. There is no opt-in list. Entities carrying the ignore label (default `house_watch_ignore`), every entity of a device carrying it, diagnostic and config entities, helpers derived from other entities (groups, min/max, integrals, utility meters, statistics, derivatives, times of day, thresholds, trends) and House Watch's own entities are skipped. Numeric sensors are judged by value against their normal for the hour, not on every tick.
 2. **Learns normal.** For every entity it counts how often each state happens per hour of day, weekday or weekend, and whether anyone was home; how long active states usually last; and the usual value of numeric sensors. It bootstraps from the last 28 days of recorder history, then keeps learning.
 3. **Gathers evidence.** For each change it looks at what happened just before on the same device or in the same area: access-control grants, locks unlocking, covers being commanded, button presses, motion and person detection.
-4. **Shortlists.** A change becomes a candidate when it is rare for the time, comes from an entity added to Home Assistant in the last week, is an opening with no request and nobody nearby at night or while away, is activity while away, involves an unfamiliar number plate, or is a numeric value far from normal.
+4. **Shortlists.** A change becomes a candidate when it is rare for the time, comes from an entity added to Home Assistant in the last week, is an opening with no request and nobody nearby at night or while away, is activity while away, involves a number plate that isn't on the known list and hasn't been seen on three earlier days (repeat sightings within 15 minutes count as one visit), or is a numeric value far from normal for the hour (by at least 4 standard deviations and 20%).
 5. **Judges.** Candidates arriving within 20 seconds are batched into one call to an AI Task entity (for example from the Ollama integration). The model answers in a fixed structure: ignore, log, advise or alert, a short headline, a reason, and a dedupe key. Answers that don't validate are dropped. The model can't control anything.
 6. **Situation review.** Every few minutes, things that have been on, open or running longer than usual are handed to the model to spot problems no rule describes, such as heating running with a door open. Durations survive restarts, and things that have held one state for over a week without ever being seen otherwise (a fridge plug, an always-on screen) are treated as their normal state.
 7. **Always tell me.** A small set of rules you configure in the UI as a deterministic floor. They fire without the LLM.
@@ -36,7 +36,7 @@ Danger stays plain: the first alert about something is always the bare facts. Pe
 
 ## Vision
 
-Pick the outdoor cameras House Watch may look through (never indoor or bedroom cameras). When a person turns up at night or while everyone is away, or a vehicle turns up at any time, it takes one snapshot from the camera on the same device (or in the same area) and asks the AI Task to describe it: people, clothing, vehicle type, colour and livery. The description goes into the judgement and the finding, so "unknown vehicle" can become "red postal van". The model is told to describe, never to identify people. Looks run first in the queue with a 12 second limit, and two jobs run at once, so a look doesn't wait behind routine judgements. The AI Task needs a vision-capable model.
+Pick the outdoor cameras House Watch may look through (never indoor or bedroom cameras). When a person turns up at night or while everyone is away, or a vehicle turns up at any time, it keeps a snapshot from the camera on the same device (or in the same area) at the moment of detection, so a passing car is still in frame, and asks the AI Task to describe it: people, clothing, vehicle type, colour and livery. The description goes into the judgement and the finding, so "unknown vehicle" can become "red postal van". The model is told to describe, never to identify people. Looks run first in the queue with a 12 second limit, and two jobs run at once, so a look doesn't wait behind routine judgements. The AI Task needs a vision-capable model.
 
 **Talk back** (off by default): at night or when away, for a real alert with a person in view, House Watch says one fixed line through that camera's own speaker, if it has one, at most once per visit. Only the clothing is filled in ("Hello, you in the white hoodie. You're on camera, and the household has been told you're here."). The line is configurable.
 
@@ -71,7 +71,7 @@ One **House Watch** device holds everything:
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
 - Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back.
-- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, stale request limit, long-running threshold, escalate after.
+- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, escalate after, windy gust.
 - Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services
@@ -87,13 +87,14 @@ One **House Watch** device holds everything:
 1. Install through HACS as a custom repository, restart, and add **House Watch**.
 2. Add an AI Task to your LLM integration (for Ollama: the integration's *Add AI Task* option) and pick it in House Watch's settings. Use a vision-capable model if you want camera descriptions.
 3. In **House notes**, describe anything Home Assistant can't know: which camera watches which door, which cameras are next to each other, routines. The model reads these before every judgement.
-4. Optionally set a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
-5. Add any *always tell me* rules from the integration page.
-6. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
-7. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
+4. Optionally set a weather entity plus live rain-rate and wind-gust sensors (the weather goes to every judgement, and any open door, window or gate is reviewed while it rains or gusts pass the *Windy gust* setting), a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
+5. In **Known plates**, list your household's and regular visitors' vehicles, one per line, such as `ABC123, ABC1Z3 = Sam's ute`. Put a camera's usual misreads before the `=` with the real plate; the name is optional. Known vehicles are never news on their own, and the name is used in headlines and chat instead of "unfamiliar car". Matching is exact (ignoring spaces and punctuation), so a stranger's plate one character off is never mistaken for yours.
+6. Add any *always tell me* rules from the integration page.
+7. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
+8. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
 House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
 ## Privacy
 
-No cloud calls are made by this integration. Prompts and camera snapshots go to the AI Task entity you choose; use a local one to keep data at home. Phone pushes travel through your notify service, which for the mobile app means its push relay when you're away from home. Text from devices (names, detected plates) is passed as data, and the model's output can only produce a recorded finding.
+No cloud calls are made by this integration. Prompts and camera snapshots go to the AI Task entity you choose; use a local one to keep data at home. Snapshots taken at detection are kept in a `house_watch` folder under your local media directory, newest 40 only. Phone pushes travel through your notify service, which for the mobile app means its push relay when you're away from home. Text from devices (names, detected plates) is passed as data, and the model's output can only produce a recorded finding.

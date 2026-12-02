@@ -11,7 +11,7 @@ from . import HouseWatchConfigEntry
 from .const import TUNABLES
 from .entity import HouseWatchEntity
 
-_UNITS = {"s": "s", "min": "min"}
+_UNITS = {"s": "s", "min": "min", "km/h": "km/h"}
 
 
 async def async_setup_entry(
