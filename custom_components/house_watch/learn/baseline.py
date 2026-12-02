@@ -1,4 +1,4 @@
-"""Learned normal behaviour. No Home Assistant imports.
+"""Learn stage data: the picture of normal. No Home Assistant imports.
 
 Three things are learned, all from the event stream itself:
 

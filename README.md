@@ -95,6 +95,27 @@ One **House Watch** device holds everything:
 
 House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
+## How the code is laid out
+
+House Watch is built as a graph of small nodes. Each file does one job, starts with a comment saying what goes in and what comes out, and every node in a stage takes the same input and gives the same output. `watcher.py` only wires the stages together; read it top to bottom to follow one state change from start to finish.
+
+| Folder | Stage | In → out |
+| --- | --- | --- |
+| `ingest/` | Gates drop what isn't worth watching (unwatched domain, unavailable, attribute-only, ignored, text sensor, replay); enrichers add event details, colour, plate owner and who pressed it | state change → Observation |
+| `learn/` | Timeline, last motion, when each thing entered its state, the picture of normal, and the history bootstrap | Observation → updated baseline |
+| `detect/` | Gather evidence, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, unknown plate, numeric spike | Moment → reason or nothing |
+| `batch/` | Early snapshot, wait 20 s, split into 12s, prioritise | candidates → jobs |
+| `judge/` | Ask the LLM (one place), build prompts, validate answers, fall back when it's down | job → Finding |
+| `deliver/` | Snoozed, cooldown, route, too late to speak, pick panels and phones, speak, push, talk back, escalate | Finding → speech, push, advisory |
+| `rules/` | Always-tell-me rules: matches, due, headline | state → Finding |
+| `review/` | In scope, wet or windy opening, always on, longer than usual | every state → review job |
+| `health/` | Checks, and a self-alert after 3 minutes | vitals → health, Finding |
+| `personality/` | The phrase bank and its nightly writer | rules → lines |
+| `household/` | Acknowledge, feedback, snooze, guidance, undo | what people say → memory |
+| `findings/` | Resolve and look up findings | findings → views |
+
+Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather); `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py` has one small test per node; the other test files run House Watch end to end.
+
 ## Privacy
 
 No cloud calls are made by this integration. Prompts and camera snapshots go to the AI Task entity you choose; use a local one to keep data at home. Snapshots taken at detection are kept in a `house_watch` folder under your local media directory, newest 40 only. Phone pushes travel through your notify service, which for the mobile app means its push relay when you're away from home. Text from devices (names, detected plates) is passed as data, and the model's output can only produce a recorded finding.

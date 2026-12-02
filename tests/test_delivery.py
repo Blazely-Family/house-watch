@@ -19,8 +19,18 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.house_watch.const import DOMAIN
+from custom_components.house_watch.detect import reasons_for
+from custom_components.house_watch.detect.moment import Moment
+from custom_components.house_watch.house.weather import wet_or_windy
+from custom_components.house_watch.judge.context import guidance_lines, right_now
+from custom_components.house_watch.personality.write_lines import write_lines
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+
+
+def _reasons(w, obs):
+    """Run the detectors on an observation the way the main flow does (no evidence, no rarity)."""
+    return reasons_for(Moment(obs=obs, profile=w.profile), w.detectors)[0]
 
 
 async def _setup(hass: HomeAssistant, options=None, subentries=None) -> MockConfigEntry:
@@ -28,7 +38,7 @@ async def _setup(hass: HomeAssistant, options=None, subentries=None) -> MockConf
         domain=DOMAIN, title="House Watch", data={}, options=options or {}, subentries_data=subentries or []
     )
     entry.add_to_hass(hass)
-    with patch("custom_components.house_watch.watcher.Watcher._bootstrap", return_value=None):
+    with patch("custom_components.house_watch.learn.bootstrap.Bootstrap.run", return_value=None):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return entry
@@ -170,8 +180,8 @@ async def test_vision_feeds_triage_and_talks_back(hass: HomeAssistant) -> None:
     w.switches["talk_back"] = True
     hass.states.async_set(person.entity_id, "on", {"device_class": "occupancy"})
     await hass.async_block_till_done()
-    w._flush(None)
-    job = await w._queue.get()
+    w.batcher.flush()
+    job = await w.jobs.queue.get()
     assert job.priority == 0 and job.looks == [(cam.entity_id, "person")]
     await w._run_job(job)
     await hass.async_block_till_done()
@@ -194,13 +204,13 @@ async def test_reminders_use_the_phrase_bank_but_first_alert_is_plain(hass: Home
         hass, options={"ai_task_entity": "ai_task.test"}, subentries=[_rule("binary_sensor.test_door", repeat=1)]
     )
     w = entry.runtime_data
-    await w._build_bank()
+    await write_lines(w.house, w.memory, w.ask, w.rules.rules)
     assert w.bank.lines
     hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door", "friendly_name": "Test door"})
     await hass.async_block_till_done()
     assert w.records[-1].headline == "Test door is on."
-    for key in w._rule_fired:
-        w._rule_fired[key] -= 120  # the reminder is due
+    for key in w.rules.fired_at:
+        w.rules.fired_at[key] -= 120  # the reminder is due
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
     await hass.async_block_till_done()
     assert w.records[-1].headline == "Test door is still open, just so you know."
@@ -224,7 +234,7 @@ async def test_chat_guidance_needs_admin_confirmation_and_undoes(
         api, llm.ToolInput("house_watch_add_guidance", {"text": "School run at 8 is normal", "confirmed": True})
     )
     assert done["done"] and w.guidance[0]["text"] == "School run at 8 is normal"
-    assert "School run" in "\n".join(w._guidance_lines())
+    assert "School run" in "\n".join(guidance_lines(w.memory))
     undone = await _call(api, llm.ToolInput("house_watch_undo", {"confirmed": True}))
     assert undone["done"] and not w.guidance
 
@@ -259,12 +269,12 @@ async def test_self_check_announces_after_grace(hass: HomeAssistant) -> None:
     w = entry.runtime_data
     w._tick_health(None)
     assert not any(r.dedupe_key == "self:health" for r in w.records)
-    w._health_bad_since -= 600
+    w.self_alert.bad_since -= 600
     w._tick_health(None)
     rec = w.records[-1]
     assert rec.dedupe_key == "self:health" and "language model" in rec.headline
     hass.states.async_set("ai_task.test", "ok")
-    w.llm_available = True
+    w.ask.available = True
     w._tick_health(None)
     assert rec.resolved
 
@@ -286,19 +296,19 @@ async def test_durations_survive_restarts_and_always_on_is_skipped(hass: HomeAss
     w = entry.runtime_data
     now = time.time()
     # The fridge has been on for a month and never seen off; the door was opened 3 h ago.
-    w.since["switch.fridge"] = ["on", now - 30 * 86400]
-    w.since["binary_sensor.shed_door"] = ["on", now - 3 * 3600]
-    lines, ids = w._long_running()
+    w.memory.since["switch.fridge"] = ["on", now - 30 * 86400]
+    w.memory.since["binary_sensor.shed_door"] = ["on", now - 3 * 3600]
+    lines, ids = w.review.long_running()
     assert "switch.fridge" not in ids
     assert "binary_sensor.shed_door" in ids
     assert "for 180 min" in lines[ids.index("binary_sensor.shed_door")]
     # Coming back from unavailable is not a new transition, and keeps the real start.
-    counts_before = dict(w.baseline.counts.get("binary_sensor.shed_door", {}))
+    counts_before = dict(w.memory.baseline.counts.get("binary_sensor.shed_door", {}))
     hass.states.async_set("binary_sensor.shed_door", "unavailable", {"device_class": "door"})
     hass.states.async_set("binary_sensor.shed_door", "on", {"device_class": "door"})
     await hass.async_block_till_done()
-    assert w.since["binary_sensor.shed_door"][1] == pytest.approx(now - 3 * 3600)
-    assert dict(w.baseline.counts.get("binary_sensor.shed_door", {})) == counts_before
+    assert w.memory.since["binary_sensor.shed_door"][1] == pytest.approx(now - 3 * 3600)
+    assert dict(w.memory.baseline.counts.get("binary_sensor.shed_door", {})) == counts_before
 
 
 async def test_chat_says_shadow_findings_were_not_sent_and_names_people(hass: HomeAssistant, hass_admin_user) -> None:
@@ -349,13 +359,13 @@ async def test_restored_and_stale_events_are_not_activity(hass: HomeAssistant) -
     # A sensor restored at startup: ignored.
     hass.states.async_set("sensor.ams_temperature", "21.2", {"device_class": "temperature"})
     await hass.async_block_till_done()
-    assert not [o for o in w.timeline if o.entity_id in ("event.gate_vehicle", "sensor.ams_temperature")]
+    assert not [o for o in w.memory.timeline if o.entity_id in ("event.gate_vehicle", "sensor.ams_temperature")]
     # A fresh event is seen.
     hass.states.async_set(
         "event.gate_vehicle", dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "ABC123"}
     )
     await hass.async_block_till_done()
-    assert [o for o in w.timeline if o.entity_id == "event.gate_vehicle"]
+    assert [o for o in w.memory.timeline if o.entity_id == "event.gate_vehicle"]
 
 
 async def test_weather_reaches_the_judgement(hass: HomeAssistant) -> None:
@@ -371,7 +381,7 @@ async def test_weather_reaches_the_judgement(hass: HomeAssistant) -> None:
         },
     )
     entry = await _setup(hass, options={"weather": "weather.home"})
-    assert entry.runtime_data._context()["weather"] == "forecast pouring, 11°C, gusts 55 km/h"
+    assert right_now(entry.runtime_data.house)["weather"] == "forecast pouring, 11°C, gusts 55 km/h"
 
 
 async def test_open_doors_are_reviewed_when_it_rains(hass: HomeAssistant) -> None:
@@ -379,11 +389,11 @@ async def test_open_doors_are_reviewed_when_it_rains(hass: HomeAssistant) -> Non
     hass.states.async_set("binary_sensor.back_door", "on", {"device_class": "door"})
     entry = await _setup(hass, options={"weather": "weather.home"})
     w = entry.runtime_data
-    assert "binary_sensor.back_door" not in w._long_running()[1]
+    assert "binary_sensor.back_door" not in w.review.long_running()[1]
     hass.states.async_set("weather.home", "pouring", {"wind_gust_speed": 10, "wind_speed_unit": "km/h"})
-    assert "binary_sensor.back_door" in w._long_running()[1]
+    assert "binary_sensor.back_door" in w.review.long_running()[1]
     hass.states.async_set("weather.home", "cloudy", {"wind_gust_speed": 70, "wind_speed_unit": "km/h"})
-    assert "binary_sensor.back_door" in w._long_running()[1]
+    assert "binary_sensor.back_door" in w.review.long_running()[1]
 
 
 async def test_live_sensors_beat_the_forecast(hass: HomeAssistant) -> None:
@@ -394,13 +404,13 @@ async def test_live_sensors_beat_the_forecast(hass: HomeAssistant) -> None:
     opts = {"weather": "weather.home", "rain_sensor": "sensor.rain_rate", "gust_sensor": "sensor.gust"}
     entry = await _setup(hass, options=opts)
     w = entry.runtime_data
-    assert w._wet_or_windy() is None
+    assert wet_or_windy(w.house) is None
     hass.states.async_set("sensor.rain_rate", "1.4", {"unit_of_measurement": "mm/h"})
-    assert w._wet_or_windy() == "raining 1.4 mm/h"
+    assert wet_or_windy(w.house) == "raining 1.4 mm/h"
     hass.states.async_set("sensor.rain_rate", "0.0", {"unit_of_measurement": "mm/h"})
     hass.states.async_set("sensor.gust", "20", {"unit_of_measurement": "m/s"})  # 72 km/h
-    assert w._wet_or_windy() == "gusts 72 km/h"
-    assert "binary_sensor.back_door" in w._long_running()[1]
+    assert wet_or_windy(w.house) == "gusts 72 km/h"
+    assert "binary_sensor.back_door" in w.review.long_running()[1]
 
 
 async def test_vision_uses_the_frame_from_the_moment_of_detection(hass: HomeAssistant, tmp_path) -> None:
@@ -423,7 +433,7 @@ async def test_vision_uses_the_frame_from_the_moment_of_detection(hass: HomeAssi
     await hass.async_block_till_done()
     await hass.async_block_till_done()
     assert snaps and snaps[0].data["filename"].startswith(str(tmp_path))
-    media = w._snaps["camera.drive"][1]
+    media = w.snapshots.latest["camera.drive"][1]
     assert media.startswith("media-source://media_source/local/house_watch/drive-")
 
 
@@ -444,7 +454,7 @@ async def test_regular_plates_and_repeat_sightings_are_not_news(hass: HomeAssist
             new="detected",
             attrs={"license_plate": "ABC123"},
         )
-        return [r for r in w._assess(obs, None, False)[0] if "plate" in r]
+        return [r for r in _reasons(w, obs) if "plate" in r]
 
     assert reasons(now - 3 * 86400)  # first ever: news
     assert not reasons(now - 3 * 86400 + 60)  # same visit
@@ -458,15 +468,15 @@ async def test_tiny_changes_on_steady_sensors_are_not_flagged(hass: HomeAssistan
     w = entry.runtime_data
     now_dt = dt_util.now()
     for i in range(40):
-        w.baseline.add_value("sensor.ams_humidity", 39 + (i % 2) * 0.1, now_dt)
+        w.memory.baseline.add_value("sensor.ams_humidity", 39 + (i % 2) * 0.1, now_dt)
     hass.states.async_set("sensor.ams_humidity", "39", {"device_class": "humidity"})
     await hass.async_block_till_done()
     hass.states.async_set("sensor.ams_humidity", "38", {"device_class": "humidity"})
     await hass.async_block_till_done()
-    assert not w._pending
+    assert not w.batcher.pending
     hass.states.async_set("sensor.ams_humidity", "70", {"device_class": "humidity"})
     await hass.async_block_till_done()
-    assert w._pending
+    assert w.batcher.pending
     assert all(i["entity_id"] != "sensor.ams_humidity" for i in w.recent_activity(5))
     assert any(i["entity_id"] == "sensor.ams_humidity" for i in w.recent_activity(5, readings=True))
 
@@ -502,7 +512,7 @@ async def test_chat_knows_who_it_is_talking_to_and_what_triggered_findings(
 
 
 async def test_busy_bursts_are_split_not_truncated_and_activity_pages(hass: HomeAssistant, hass_admin_user) -> None:
-    from custom_components.house_watch.models import Evidence, Observation
+    from custom_components.house_watch.models import Candidate, Evidence, Observation
 
     hass.states.async_set("ai_task.test", "ok")
     entry = await _setup(hass, options={"ai_task_entity": "ai_task.test"})
@@ -511,10 +521,10 @@ async def test_busy_bursts_are_split_not_truncated_and_activity_pages(hass: Home
         obs = Observation(
             ts=time.time(), entity_id=f"binary_sensor.d{i}", domain="binary_sensor", name=f"D{i}", old="off", new="on"
         )
-        w._pending.append((obs, ["rare"], Evidence()))
-        w.timeline.append(obs)
-    w._flush(None)
-    jobs = [w._queue.get_nowait() for _ in range(w._queue.qsize())]
+        w.batcher.pending.append(Candidate(obs, ["rare"], Evidence()))
+        w.memory.timeline.append(obs)
+    w.batcher.flush()
+    jobs = [w.jobs.queue.get_nowait() for _ in range(w.jobs.queue.qsize())]
     assert sum(len(j.items) for j in jobs) == 50 and len(jobs) == 5
     ctx = llm.LLMContext(
         platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
@@ -547,10 +557,10 @@ async def test_late_judgements_are_not_spoken(hass: HomeAssistant) -> None:
         )
 
     late = finding("late")
-    w._emit(late, from_llm=True, late=True)
+    w.delivery.emit(late, from_llm=True, late=True)
     assert late.delivery["panels"] is False and late.delivery["phones"] and "not spoken" in late.delivery["reason"]
     on_time = finding("on_time")
-    w._emit(on_time, from_llm=True)
+    w.delivery.emit(on_time, from_llm=True)
     assert on_time.delivery["panels"] is True
 
 
@@ -569,14 +579,14 @@ async def test_derived_helpers_and_labelled_devices_are_skipped(hass: HomeAssist
     w = entry.runtime_data
     for e in (avg, phase, plain):
         hass.states.async_set(e.entity_id, "1")
-    assert w._info(avg.entity_id, hass.states.get(avg.entity_id)).excluded
-    assert w._info(phase.entity_id, hass.states.get(phase.entity_id)).excluded
-    assert not w._info(plain.entity_id, hass.states.get(plain.entity_id)).excluded
+    assert w.house.info(avg.entity_id, hass.states.get(avg.entity_id)).excluded
+    assert w.house.info(phase.entity_id, hass.states.get(phase.entity_id)).excluded
+    assert not w.house.info(plain.entity_id, hass.states.get(plain.entity_id)).excluded
 
 
 async def test_known_plates_take_misreads_and_names(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.house.known_plates import parse_known_plates
     from custom_components.house_watch.models import Observation
-    from custom_components.house_watch.watcher import parse_known_plates
 
     known = parse_known_plates("ABC123, abc-1z3 = Sam's ute\nXYZ789\nQRS1, QRS2")
     assert known == {"ABC123": "Sam's ute", "ABC1Z3": "Sam's ute", "XYZ789": "", "QRS1": "", "QRS2": ""}
@@ -592,7 +602,7 @@ async def test_known_plates_take_misreads_and_names(hass: HomeAssistant) -> None
         new="detected",
         attrs={"license_plate": "ABC 1Z3"},
     )
-    assert not [r for r in w._assess(obs, None, False)[0] if "plate" in r]
+    assert not [r for r in _reasons(w, obs) if "plate" in r]
 
     hass.states.async_set("event.drive_vehicle", "unknown")
     await hass.async_block_till_done()
@@ -600,6 +610,6 @@ async def test_known_plates_take_misreads_and_names(hass: HomeAssistant) -> None
         "event.drive_vehicle", dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "ABC1Z3"}
     )
     await hass.async_block_till_done()
-    seen = [o for o in w.timeline if o.entity_id == "event.drive_vehicle"]
+    seen = [o for o in w.memory.timeline if o.entity_id == "event.drive_vehicle"]
     assert seen and seen[-1].attrs["vehicle_of"] == "Sam's ute"
     assert "vehicle_of=Sam's ute" in seen[-1].short()

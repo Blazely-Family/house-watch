@@ -1,0 +1,123 @@
+"""A read-only view of the house right now.
+
+Every node that needs to know something about Home Assistant asks this
+object: the options, the live settings, an entity's name and area, who's
+home, whether it's dark, the Home / Night / Away profile. Nodes read
+through it; they never change Home Assistant through it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant, State
+
+from ..const import (
+    CONF_ALARM_PANEL,
+    CONF_DARK_ENTITY,
+    CONF_IGNORE_LABEL,
+    CONF_KNOWN_PLATES,
+    CONF_PERSONS,
+    DEFAULT_IGNORE_LABEL,
+)
+from ..models import EntityInfo
+from .entity_info import look_up
+from .known_plates import parse_known_plates
+from .profile import effective_profile
+from .settings import Settings
+
+
+class House:
+    """What the house looks like right now, from House Watch's point of view."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, settings: Settings) -> None:
+        """Wrap Home Assistant, this entry's options and the live settings."""
+        self.hass = hass
+        self.entry = entry
+        self.settings = settings
+        self._info_cache: dict[str, EntityInfo] = {}
+
+    @property
+    def options(self) -> dict[str, Any]:
+        """The options set in Configure."""
+        return dict(self.entry.options)
+
+    # ---- states -------------------------------------------------------------
+
+    def state(self, entity_id: str | None) -> str | None:
+        """An entity's state, or None when it doesn't exist."""
+        if not entity_id:
+            return None
+        st = self.hass.states.get(entity_id)
+        return st.state if st else None
+
+    def number(self, entity_id: str | None) -> tuple[float, str] | None:
+        """(value, unit) of a numeric entity, or None."""
+        st = self.hass.states.get(entity_id or "")
+        if st is None:
+            return None
+        try:
+            return float(st.state), str(st.attributes.get("unit_of_measurement") or "")
+        except ValueError:
+            return None
+
+    # ---- entities -------------------------------------------------------------
+
+    def info(self, entity_id: str, state: State) -> EntityInfo:
+        """Name, area, device and ignore flag for an entity (cached until the registry changes)."""
+        cached = self._info_cache.get(entity_id)
+        if cached is None:
+            label = self.options.get(CONF_IGNORE_LABEL, DEFAULT_IGNORE_LABEL)
+            cached = self._info_cache[entity_id] = look_up(self.hass, entity_id, state, label)
+        return cached
+
+    def forget(self, entity_id: str) -> None:
+        """Drop a cached lookup after the entity registry changes."""
+        self._info_cache.pop(entity_id, None)
+
+    def known_plates(self) -> dict[str, str]:
+        """Known plates, each mapped to whose vehicle it is ('' when unnamed)."""
+        return parse_known_plates(str(self.options.get(CONF_KNOWN_PLATES, "")))
+
+    # ---- people and time of day ------------------------------------------------
+
+    def person_ids(self) -> list[str]:
+        """The people to consider: the configured ones, else every person."""
+        return self.options.get(CONF_PERSONS) or [s.entity_id for s in self.hass.states.async_all("person")]
+
+    def person_states(self) -> list[str]:
+        """Each considered person's state (home, not_home, a zone, unknown)."""
+        return [self.state(p) or STATE_UNKNOWN for p in self.person_ids()]
+
+    @property
+    def anyone_home(self) -> bool:
+        """True unless every known person is away."""
+        known = [s for s in self.person_states() if s not in (STATE_UNKNOWN, STATE_UNAVAILABLE)]
+        return not known or any(s == "home" for s in known)
+
+    def person_for_user(self, user_id: str) -> str | None:
+        """The name of the person linked to a Home Assistant user."""
+        for st in self.hass.states.async_all("person"):
+            if st.attributes.get("user_id") == user_id:
+                return st.name
+        return None
+
+    @property
+    def dark(self) -> bool:
+        """True when the configured darkness entity is on (else uses the sun)."""
+        ent = self.options.get(CONF_DARK_ENTITY)
+        if ent:
+            return self.state(ent) == "on"
+        return self.state("sun.sun") == "below_horizon"
+
+    @property
+    def alarm(self) -> str | None:
+        """The alarm panel's state, if one is configured."""
+        return self.state(self.options.get(CONF_ALARM_PANEL))
+
+    @property
+    def profile(self) -> str:
+        """Effective Home / Night / Away profile."""
+        return effective_profile(self.settings.profile_override, self.alarm, self.person_states(), self.dark)

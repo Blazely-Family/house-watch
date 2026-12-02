@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .const import (
+from ..const import (
     PROFILES,
     RULE_ENTITIES,
     RULE_FOR_MINUTES,

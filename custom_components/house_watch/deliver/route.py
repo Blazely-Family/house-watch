@@ -1,50 +1,19 @@
-"""Pure decisions: threat profile and where a finding is delivered."""
+"""Deliver stage node: decide which channels a finding goes to. No Home Assistant imports.
+
+In:  the finding's severity and profile, the speak switch, whether it came
+     from the LLM, the speaking budget left, and shadow mode.
+Out: a Route (panels? phones? advisory list?) with a reason in words.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .const import (
-    PROFILE_AUTO,
+from ..const import (
     PROFILE_AWAY,
-    PROFILE_HOME,
-    PROFILE_NIGHT,
-    SEVERITIES,
     SEVERITY_ADVISE,
     SEVERITY_ALERT,
 )
-
-_ALARM_AWAY = {"armed_away", "armed_vacation"}
-_ALARM_NIGHT = {"armed_night", "armed_home"}
-
-
-def effective_profile(
-    override: str,
-    alarm_state: str | None,
-    person_states: list[str],
-    dark: bool,
-) -> str:
-    """Home, Night or Away.
-
-    An explicit override wins, then an armed alarm (an explicit statement),
-    then presence (a guess), then darkness. Unknown presence counts as home,
-    so missing phones never turn the house hostile.
-    """
-    if override and override != PROFILE_AUTO:
-        return override
-    if alarm_state in _ALARM_AWAY:
-        return PROFILE_AWAY
-    if alarm_state in _ALARM_NIGHT:
-        return PROFILE_NIGHT
-    known = [s for s in person_states if s not in ("unknown", "unavailable")]
-    if known and all(s != "home" for s in known):
-        return PROFILE_AWAY
-    return PROFILE_NIGHT if dark else PROFILE_HOME
-
-
-def max_severity(a: str, b: str) -> str:
-    """Return the higher of two severities."""
-    return a if SEVERITIES.index(a) >= SEVERITIES.index(b) else b
 
 
 @dataclass(slots=True)

@@ -2,12 +2,14 @@
 
 from datetime import datetime, timedelta
 
-from custom_components.house_watch.baseline import Baseline
-from custom_components.house_watch.evidence import gather, is_opening, is_request
+from custom_components.house_watch.deliver.route import route
+from custom_components.house_watch.detect.evidence import gather
+from custom_components.house_watch.house.profile import effective_profile
+from custom_components.house_watch.judge.validate import validate
+from custom_components.house_watch.kinds import is_opening, is_request
+from custom_components.house_watch.learn.baseline import Baseline
 from custom_components.house_watch.models import Observation
-from custom_components.house_watch.policy import effective_profile, route
-from custom_components.house_watch.rules import AlwaysRule
-from custom_components.house_watch.triage import validate
+from custom_components.house_watch.rules.rule import AlwaysRule
 
 
 def obs(entity_id, new, ts=1000.0, **kw):
@@ -105,7 +107,7 @@ def test_always_rule():
 
 
 def test_dedupe_keys_drop_times_and_numbers():
-    from custom_components.house_watch.triage import normalise_key
+    from custom_components.house_watch.judge.validate import normalise_key
 
     assert normalise_key("2026-12-02T14:17:kitchen_power_spike") == "kitchen_power_spike"
     assert normalise_key("Front gate open 14:05 for 12 min") == "front_gate_open_for_min"
@@ -113,6 +115,6 @@ def test_dedupe_keys_drop_times_and_numbers():
 
 
 def test_dedupe_keys_drop_glued_times():
-    from custom_components.house_watch.triage import normalise_key
+    from custom_components.house_watch.judge.validate import normalise_key
 
     assert normalise_key("1431_vehicle_intrusion") == "vehicle_intrusion"
