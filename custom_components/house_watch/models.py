@@ -65,6 +65,8 @@ class Evidence:
     requests: list[Observation] = field(default_factory=list)
     presence: list[Observation] = field(default_factory=list)
     related: list[Observation] = field(default_factory=list)
+    # Joined dots, as plain sentences for the model (detect/just_before.py, learn/pairs.py, power/).
+    facts: list[str] = field(default_factory=list)
 
     @property
     def explained(self) -> bool:
@@ -77,6 +79,7 @@ class Evidence:
             "requests": [o.short() for o in self.requests],
             "presence": [o.short() for o in self.presence],
             "related": [o.short() for o in self.related[-10:]],
+            "facts": list(self.facts),
         }
 
 

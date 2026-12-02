@@ -26,14 +26,18 @@ from .const import (
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
     CONF_KNOWN_PLATES,
+    CONF_LOAD_SENSORS,
     CONF_NOTIFY_SERVICES,
     CONF_PERSONA,
     CONF_PERSONS,
     CONF_QUIET_AREAS,
     CONF_RAIN_SENSOR,
+    CONF_SECOND_OPINION,
     CONF_SPEAKERS,
+    CONF_SUPPLY_SENSORS,
     CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
+    CONF_VOLTAGE_SENSORS,
     CONF_WEATHER,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
@@ -73,6 +77,9 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
         {
             vol.Optional(CONF_AI_TASK_ENTITY, description=opt(CONF_AI_TASK_ENTITY)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="ai_task")
+            ),
+            vol.Optional(CONF_SECOND_OPINION, description=opt(CONF_SECOND_OPINION)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain=["ai_task", "conversation"])
             ),
             vol.Optional(CONF_DARK_ENTITY, description=opt(CONF_DARK_ENTITY)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=["binary_sensor", "input_boolean"])
@@ -123,6 +130,15 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
                 selector.EntitySelectorConfig(domain="camera", multiple=True)
             ),
             vol.Optional(CONF_TALKBACK_MESSAGE, description=opt(CONF_TALKBACK_MESSAGE)): selector.TextSelector(),
+            vol.Optional(CONF_LOAD_SENSORS, description=opt(CONF_LOAD_SENSORS)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="power", multiple=True)
+            ),
+            vol.Optional(CONF_SUPPLY_SENSORS, description=opt(CONF_SUPPLY_SENSORS)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="power", multiple=True)
+            ),
+            vol.Optional(CONF_VOLTAGE_SENSORS, description=opt(CONF_VOLTAGE_SENSORS)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="voltage", multiple=True)
+            ),
         }
     )
 

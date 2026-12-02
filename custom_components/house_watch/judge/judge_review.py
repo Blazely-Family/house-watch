@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ..const import CONF_HOUSE_NOTES, CONF_PERSONA, DEFAULT_PERSONA
-from .context import feedback_lines, guidance_lines, recent_lines, right_now
+from .context import earlier_lines, feedback_lines, guidance_lines, recent_lines, right_now
 from .finding_from_verdict import finding_from_verdict
 from .jobs import Job
 from .prompt import build_instructions, structure
@@ -49,6 +49,7 @@ class JudgeReview:
             recent=recent_lines(self.memory, RECENT_MINUTES),
             feedback=feedback_lines(self.memory, set(job.entity_ids)),
             guidance=guidance_lines(self.memory),
+            earlier=earlier_lines(self.memory, set(job.entity_ids)),
         )
         answer = await self.ask("House Watch situation review", instructions, struct=structure())
         if answer is None:

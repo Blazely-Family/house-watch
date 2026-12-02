@@ -23,6 +23,7 @@ from ..const import (
     DEFAULT_IGNORE_LABEL,
 )
 from ..models import EntityInfo
+from ..power.roles import role_of
 from .entity_info import look_up
 from .known_plates import parse_known_plates
 from .profile import effective_profile
@@ -72,6 +73,10 @@ class House:
             label = self.options.get(CONF_IGNORE_LABEL, DEFAULT_IGNORE_LABEL)
             cached = self._info_cache[entity_id] = look_up(self.hass, entity_id, state, label)
         return cached
+
+    def power_role(self, entity_id: str) -> str | None:
+        """What a meter picked in Configure is for: load, supply, voltage, or None."""
+        return role_of(self.entry.options, entity_id)
 
     def forget(self, entity_id: str) -> None:
         """Drop a cached lookup after the entity registry changes."""

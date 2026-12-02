@@ -27,6 +27,8 @@ RESTING_STATES = {
     "unavailable",
     "unknown",
     "locked",
+    "stopped",
+    "normal",
     "home",
     "disarmed",
     "paused",
@@ -127,6 +129,10 @@ class Baseline:
         if len(values) < 5:
             return None
         return values[min(len(values) - 1, int(len(values) * 0.9))]
+
+    def times_seen(self, entity_id: str, state: str) -> int:
+        """How many times this entity has been seen entering this state, at any hour."""
+        return sum(self.counts.get(entity_id, {}).get(state, {}).values())
 
     def value_mean(self, entity_id: str, dt: datetime) -> float | None:
         """This hour's usual value."""
