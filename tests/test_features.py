@@ -2,10 +2,14 @@
 
 import random
 
+from custom_components.house_watch.deliver.escalation import needs_escalation
+from custom_components.house_watch.deliver.panels import Panel, choose_panels
+from custom_components.house_watch.deliver.phones import Phone, choose_phones
+from custom_components.house_watch.deliver.talk_back import talkback_line
 from custom_components.house_watch.models import Observation
-from custom_components.house_watch.personality import PhraseBank, clean_line, fill, tier_for
-from custom_components.house_watch.routing import Panel, Phone, choose_panels, choose_phones, needs_escalation
-from custom_components.house_watch.vision import talkback_line, validate_vision, wants_vision
+from custom_components.house_watch.personality.phrase_bank import PhraseBank, clean_line, fill, tier_for
+from custom_components.house_watch.vision.cameras import wants_vision
+from custom_components.house_watch.vision.prompt import validate_vision
 
 PANELS = [
     Panel("media_player.kitchen", "kitchen"),

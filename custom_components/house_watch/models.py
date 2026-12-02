@@ -1,9 +1,28 @@
-"""Plain data types shared by House Watch. No Home Assistant imports."""
+"""The plain data that flows between House Watch's nodes. No Home Assistant imports.
+
+* EntityInfo: what House Watch knows about an entity (name, area, ignored?).
+* Observation: one change in the house, made by the Ingest stage.
+* Evidence: what happened around an observation, found by the Detect stage.
+* Candidate: an observation plus the reasons it might matter, for Batch.
+* Finding: a decision, made by Judge or a rule, handed to Deliver.
+"""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+
+@dataclass(slots=True)
+class EntityInfo:
+    """Registry facts about one entity, looked up once and cached."""
+
+    excluded: bool  # True when House Watch should never watch it (see house/entity_info.py)
+    name: str
+    device_class: str | None
+    area_id: str | None
+    area_name: str | None
+    device_id: str | None
 
 
 @dataclass(slots=True)
@@ -59,6 +78,15 @@ class Evidence:
             "presence": [o.short() for o in self.presence],
             "related": [o.short() for o in self.related[-10:]],
         }
+
+
+@dataclass(slots=True)
+class Candidate:
+    """An observation that a detector thinks might matter, waiting to be judged."""
+
+    obs: Observation
+    reasons: list[str]
+    evidence: Evidence = field(default_factory=Evidence)
 
 
 @dataclass(slots=True)

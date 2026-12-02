@@ -22,7 +22,7 @@ async def _setup(hass: HomeAssistant, options=None, subentries=None) -> MockConf
         subentries_data=subentries or [],
     )
     entry.add_to_hass(hass)
-    with patch("custom_components.house_watch.watcher.Watcher._bootstrap", return_value=None):
+    with patch("custom_components.house_watch.learn.bootstrap.Bootstrap.run", return_value=None):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     return entry
@@ -80,9 +80,9 @@ async def test_unexplained_opening_away_goes_to_llm(hass: HomeAssistant) -> None
     w = entry.runtime_data
     hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door"})
     await hass.async_block_till_done()
-    assert w._pending, "opening while away should be a candidate"
-    w._flush(None)
-    job = await w._queue.get()
+    assert w.batcher.pending, "opening while away should be a candidate"
+    w.batcher.flush()
+    job = await w.jobs.queue.get()
     await w._run_job(job)
     await hass.async_block_till_done()
     assert calls and "## Events to judge" in calls[0].data["instructions"]

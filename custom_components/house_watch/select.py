@@ -10,7 +10,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from . import HouseWatchConfigEntry
 from .const import PROFILE_AUTO, PROFILES
 from .entity import HouseWatchEntity
-from .personality import STYLES
+from .personality.phrase_bank import STYLES
 
 
 async def async_setup_entry(
