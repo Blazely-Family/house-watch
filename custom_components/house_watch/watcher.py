@@ -107,6 +107,7 @@ MAX_GUIDANCE = 50
 MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
+SINCE_VERSION = 2
 STALE_EVENT_SECONDS = 120  # an event entity reporting an older event is replaying it
 NOVEL_SECONDS = 7 * 24 * 3600  # an entity created more recently than this is new to the house
 
@@ -181,6 +182,7 @@ class Watcher:
         # When each entity really entered its current state; HA's own
         # last_changed resets on every restart.
         self.since: dict[str, list[Any]] = {}  # entity_id -> [state, ts]
+        self._since_seeded = False
         # Self-monitoring
         self._health_bad_since: float | None = None
         self._health_announced: str = "ok"
@@ -216,6 +218,7 @@ class Watcher:
         self.guidance = list(data.get("guidance", []))
         self.changes = list(data.get("changes", []))
         self.since = {k: list(v) for k, v in data.get("since", {}).items()}
+        self._since_seeded = data.get("since_version") == SINCE_VERSION
         self._rules = self.rules
         self._rule_entities = {e for r in self._rules for e in r.entities}
 
@@ -239,8 +242,8 @@ class Watcher:
             )
         else:
             self.bootstrap_state = "done"
-            if "since" not in data:
-                # Installed before durations were kept: learn them once.
+            if data.get("since_version") != SINCE_VERSION:
+                # Durations not learned yet (or learned by an older, faulty pass): learn them once.
                 self._tasks.append(
                     self.entry.async_create_background_task(self.hass, self._seed_since(), "house_watch_since")
                 )
@@ -270,6 +273,7 @@ class Watcher:
             "guidance": self.guidance,
             "changes": self.changes[-MAX_CHANGES:],
             "since": self.since,
+            "since_version": SINCE_VERSION if self._since_seeded else 0,
         }
 
     def _save_later(self) -> None:
@@ -1579,6 +1583,7 @@ class Watcher:
             self.bootstrap_state = "failed (learning live)"
         else:
             self.bootstrap_state = "done"
+            await self._seed_since()
         self.baseline.built_at = time.time()
         self._save_later()
         self.notify_entities()
@@ -1606,6 +1611,7 @@ class Watcher:
         _persons, wanted = self._history_entities()
         wanted = [e for e in wanted if not e.startswith("sensor.")]
         end = dt_util.utcnow()
+        last: dict[str, list[Any]] = {}  # entity_id -> [state, when it last changed]
         try:
             for day in range(BASELINE_DAYS, 0, -1):
                 start = end - timedelta(days=day)
@@ -1625,11 +1631,21 @@ class Watcher:
                 for entity_id, items in states.items():
                     for raw in items:
                         ts, state = _history_point(raw)
-                        self._note_since(entity_id, state, ts)
+                        if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                            continue  # outages and restarts don't end a state
+                        cur = last.get(entity_id)
+                        if cur is None or cur[0] != state:
+                            last[entity_id] = [state, ts]
                 await asyncio.sleep(0)
         except Exception:  # noqa: BLE001
             _LOGGER.exception("House Watch couldn't learn state durations from history")
             return
+        # History is the authority, unless the entity has moved on since.
+        for entity_id, (state, ts) in last.items():
+            st = self.hass.states.get(entity_id)
+            if st is not None and st.state == state:
+                self.since[entity_id] = [state, ts]
+        self._since_seeded = True
         self._save_later()
 
     def _learn_history(self, states: dict[str, list[Any]], persons: list[str]) -> None:
@@ -1664,8 +1680,6 @@ class Watcher:
                 if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     prev = None
                     continue
-                if domain != "sensor":
-                    self._note_since(entity_id, state, ts)
                 dt = dt_util.as_local(dt_util.utc_from_timestamp(ts))
                 if domain == "sensor":
                     if info.device_class in NUMERIC_DEVICE_CLASSES:
