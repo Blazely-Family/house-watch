@@ -30,6 +30,7 @@ CONF_LOAD_SENSORS: Final = "load_sensors"
 CONF_SUPPLY_SENSORS: Final = "supply_sensors"
 CONF_VOLTAGE_SENSORS: Final = "voltage_sensors"
 CONF_SECOND_OPINION: Final = "second_opinion_entity"
+CONF_LAYOUT: Final = "layout"
 
 # What a meter picked in Configure is for (power/roles.py)
 ROLE_LOAD: Final = "load"
@@ -73,6 +74,7 @@ SEVERITIES: Final = [SEVERITY_IGNORE, SEVERITY_LOG, SEVERITY_ADVISE, SEVERITY_AL
 # Tunables (number entities): key -> (default, min, max, step, unit)
 TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "evidence_window": (60, 5, 600, 5, "s"),
+    "route_window": (300, 30, 1800, 30, "s"),
     "rarity_threshold": (0.05, 0.0, 1.0, 0.01, None),
     "review_interval": (5, 1, 60, 1, "min"),
     "cooldown": (30, 1, 720, 1, "min"),
