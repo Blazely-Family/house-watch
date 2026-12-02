@@ -69,6 +69,7 @@ House Watch registers an LLM API called **House Watch**. Select it on a conversa
 - "The gate opening at 8 on weekdays is the school run." It offers to remember that as standing guidance, which is read before every judgement.
 - "Don't tell me about that again." It offers to silence that situation, for some hours or for good. Always-tell-me rules can only be paused for 24 hours by chat; edit the rule to change it for good.
 - "Undo that."
+- "What happened overnight?" or "What happened in the last 24 hours?" At any time, for any stretch from 1 to 72 hours, it sums up what it raised, each door, gate, window and lock that opened (how often, for how long, and whether it is still open), movement, camera and button events, safety sensors, how the appliances you picked ran, anything that dropped offline for more than five minutes, and the longest stretch in which nothing stirred. The counts are worked out by code from recorded history, so the model only has to read them out.
 - "What caused that jump at 11?" It can look things up in Home Assistant's recorded history: what one sensor or device did over the last hours (lowest, highest, and how often it rose and for how long), everything that changed around a finding or a time, and how often a thing happens. These lookups are read-only, cover only what House Watch watches (plus the meters you picked), and never people's whereabouts.
 
 Every change is previewed and needs a yes. Only Home Assistant administrators can change anything; everyone else can ask. The tools can't control devices. Guidance is also listed in `sensor.house_watch_guidance` and editable under *Configure → Standing guidance*, and through `house_watch.add_guidance` / `house_watch.remove_guidance`.
@@ -137,9 +138,9 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | `personality/` | The phrase bank and its nightly writer | rules → lines |
 | `household/` | Acknowledge, feedback, snooze, guidance, undo | what people say → memory |
 | `findings/` | Resolve and look up findings | findings → views |
-| `lookup/` | Read-only questions about recorded history, for chat and the second opinion: which entity, its history, what changed around a moment, how often | question → small dict of facts |
+| `lookup/` | Read-only questions about recorded history, for chat and the second opinion: which entity, its history, what changed around a moment, how often, and what happened over the last hours | question → small dict of facts |
 
-Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather), plus the helper that follows a renamed entity into the settings; `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py` and `tests/test_join_dots_nodes.py` have one small test per node; the other test files run House Watch end to end.
+Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather), plus the helper that follows a renamed entity into the settings; `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py`, `tests/test_join_dots_nodes.py` and the top of `tests/test_what_happened.py` have one small test per node; the other test files run House Watch end to end.
 
 ## Privacy
 

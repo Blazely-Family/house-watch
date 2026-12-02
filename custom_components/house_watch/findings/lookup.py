@@ -5,6 +5,9 @@
 * open_advisories: delivered, unresolved findings for the advisory list. LLM
                    findings drop off after two hours; rule findings stay
                    until their situation clears.
+* delivered:       whether a finding reached anyone, in plain words.
+* raised_since:    the alerts and advisories since a moment, and how many
+                   findings were only logged or ignored.
 """
 
 from __future__ import annotations
@@ -49,3 +52,28 @@ def open_advisories(records: Iterable[Finding]) -> list[Finding]:
             continue
         out.append(rec)
     return out[-MAX_ADVISORIES:]
+
+
+def delivered(rec: Finding) -> tuple[bool, str]:
+    """Whether a finding reached anyone, and how, in plain words."""
+    d = rec.delivery or {}
+    if d.get("panels") or d.get("phones") or d.get("advisory"):
+        return True, d.get("reason") or "sent"
+    if rec.shadow:
+        return False, "recorded only (shadow mode), not sent to anyone"
+    return False, "recorded only, not sent to anyone"
+
+
+def raised_since(records: Iterable[Finding], start: float) -> tuple[list[Finding], int, int]:
+    """(alerts and advisories since start, oldest first; how many were logged; how many ignored)."""
+    raised, logged, ignored = [], 0, 0
+    for rec in records:
+        if rec.ts < start:
+            continue
+        if rec.severity == SEVERITY_IGNORE:
+            ignored += 1
+        elif rec.severity == SEVERITY_LOG:
+            logged += 1
+        else:
+            raised.append(rec)
+    return raised, logged, ignored
