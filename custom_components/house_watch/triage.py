@@ -7,6 +7,7 @@ answer with a fixed structure. Anything that does not validate is dropped.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .const import SEVERITIES, SEVERITY_IGNORE
@@ -103,6 +104,16 @@ def build_instructions(
     return "\n".join(p for p in parts if p)
 
 
+_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d+\b")
+
+
+def normalise_key(raw: Any) -> str:
+    """A stable dedupe key: no dates, times or stray numbers, which change each time."""
+    text = _TIME_RE.sub("", str(raw or "")).lower()
+    text = re.sub(r"[\s_:\-]+", "_", text).strip("_")
+    return text[:120]
+
+
 def validate(answer: Any, allowed_entities: set[str]) -> dict[str, Any] | None:
     """Return a clean verdict dict, or None if the answer is unusable."""
     if not isinstance(answer, dict):
@@ -122,7 +133,7 @@ def validate(answer: Any, allowed_entities: set[str]) -> dict[str, Any] | None:
     # Only keep entities that were actually in the brief; the model can't
     # invent new ones.
     ids = [e for e in (str(x).strip() for x in raw_ids) if e in allowed_entities]
-    key = " ".join(str(answer.get("dedupe_key", "")).split())[:120]
+    key = normalise_key(answer.get("dedupe_key", ""))
     if not key:
         key = "llm:" + (ids[0] if ids else headline[:40].lower())
     return {

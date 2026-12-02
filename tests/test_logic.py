@@ -102,3 +102,11 @@ def test_always_rule():
     assert not r.matches(state="open", state_since=0, now=601, dark=False, profile="home")
     assert r.due(None, 0) and not r.due(0, 600) and r.due(0, 1800)
     assert r.headline("Garage", "open", 12) == "Garage is open for 12 minutes."
+
+
+def test_dedupe_keys_drop_times_and_numbers():
+    from custom_components.house_watch.triage import normalise_key
+
+    assert normalise_key("2026-12-02T14:17:kitchen_power_spike") == "kitchen_power_spike"
+    assert normalise_key("Front gate open 14:05 for 12 min") == "front_gate_open_for_min"
+    assert normalise_key("opening:binary_sensor.door_2") == "opening_binary_sensor.door_2"

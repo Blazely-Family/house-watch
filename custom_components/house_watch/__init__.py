@@ -62,11 +62,17 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         if not _watcher().acknowledge(call.data.get("finding_id")):
             raise ServiceValidationError("No matching finding")
 
+    async def _who(call: ServiceCall) -> str | None:
+        if not call.context.user_id:
+            return None
+        user = await hass.auth.async_get_user(call.context.user_id)
+        return user.name if user and user.name else call.context.user_id
+
     async def add_guidance(call: ServiceCall) -> ServiceResponse:
-        return {"guidance": _watcher().add_guidance(call.data["text"], by=call.context.user_id)}
+        return {"guidance": _watcher().add_guidance(call.data["text"], by=await _who(call))}
 
     async def remove_guidance(call: ServiceCall) -> None:
-        if not _watcher().remove_guidance(call.data["guidance_id"], by=call.context.user_id):
+        if not _watcher().remove_guidance(call.data["guidance_id"], by=await _who(call)):
             raise ServiceValidationError("No matching guidance")
 
     hass.services.async_register(

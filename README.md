@@ -9,9 +9,9 @@ A Home Assistant integration that keeps an eye on the whole house and tells you 
 1. **Watches everything.** Every state change in the common device domains is observed. There is no opt-in list. Entities carrying the ignore label (default `house_watch_ignore`), diagnostic and config entities, and House Watch's own entities are skipped. Numeric sensors are judged by value against their normal for the hour, not on every tick.
 2. **Learns normal.** For every entity it counts how often each state happens per hour of day, weekday or weekend, and whether anyone was home; how long active states usually last; and the usual value of numeric sensors. It bootstraps from the last 28 days of recorder history, then keeps learning.
 3. **Gathers evidence.** For each change it looks at what happened just before on the same device or in the same area: access-control grants, locks unlocking, covers being commanded, button presses, motion and person detection.
-4. **Shortlists.** A change becomes a candidate when it is rare for the time, comes from a never-seen entity, is an opening with no request and nobody nearby at night or while away, is activity while away, involves an unfamiliar number plate, or is a numeric value far from normal.
+4. **Shortlists.** A change becomes a candidate when it is rare for the time, comes from an entity added to Home Assistant in the last week, is an opening with no request and nobody nearby at night or while away, is activity while away, involves an unfamiliar number plate, or is a numeric value far from normal.
 5. **Judges.** Candidates arriving within 20 seconds are batched into one call to an AI Task entity (for example from the Ollama integration). The model answers in a fixed structure: ignore, log, advise or alert, a short headline, a reason, and a dedupe key. Answers that don't validate are dropped. The model can't control anything.
-6. **Situation review.** Every few minutes, things that have been on, open or running longer than usual are handed to the model to spot problems no rule describes, such as heating running with a door open.
+6. **Situation review.** Every few minutes, things that have been on, open or running longer than usual are handed to the model to spot problems no rule describes, such as heating running with a door open. Durations survive restarts, and things that have held one state for over a week without ever being seen otherwise (a fridge plug, an always-on screen) are treated as their normal state.
 7. **Always tell me.** A small set of rules you configure in the UI as a deterministic floor. They fire without the LLM.
 
 ## Delivery and smart routing
@@ -44,6 +44,7 @@ Pick the outdoor cameras House Watch may look through (never indoor or bedroom c
 
 House Watch registers an LLM API called **House Watch**. Select it on a conversation agent (an Ollama agent works) and type to it in Assist:
 
+- "What changed in the last half hour?" It lists recent state changes, whether or not it thought they mattered.
 - "What did you notice overnight?" or "Why did you announce the side door?" It answers from its own records: the reasons, evidence, profile, rarity and where it sent things.
 - "The gate opening at 8 on weekdays is the school run." It offers to remember that as standing guidance, which is read before every judgement.
 - "Don't tell me about that again." It offers to silence that situation, for some hours or for good. Always-tell-me rules can only be paused for 24 hours by chat; edit the rule to change it for good.
@@ -85,10 +86,11 @@ One **House Watch** device holds everything:
 
 1. Install through HACS as a custom repository, restart, and add **House Watch**.
 2. Add an AI Task to your LLM integration (for Ollama: the integration's *Add AI Task* option) and pick it in House Watch's settings. Use a vision-capable model if you want camera descriptions.
-3. Optionally set a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
-4. Add any *always tell me* rules from the integration page.
-5. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
-6. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
+3. In **House notes**, describe anything Home Assistant can't know: which camera watches which door, which cameras are next to each other, routines. The model reads these before every judgement.
+4. Optionally set a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
+5. Add any *always tell me* rules from the integration page.
+6. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
+7. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
 House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
