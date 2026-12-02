@@ -66,6 +66,7 @@ from .findings.resolve import resolve_about, resolve_if_rested, resolve_key
 from .health.checks import Vitals, check_health
 from .health.self_alert import SelfAlert
 from .house import House, Settings
+from .house.renamed_options import renamed_in
 from .household import guidance as guidance_node
 from .household.acknowledge import acknowledge
 from .household.change_log import log_change
@@ -87,6 +88,7 @@ from .learn.last_motion import note_motion
 from .learn.learn_change import learn_change
 from .learn.learn_value import SPIKE, learn_spike, learn_value
 from .learn.pairs import learn_pair
+from .learn.renamed import carry_over
 from .learn.seed_since import seed_since
 from .learn.state_since import note_since, since_ts
 from .learn.timeline import remember
@@ -111,6 +113,7 @@ RULE_TICK = timedelta(seconds=30)
 NIGHTLY_BANK = {"hour": 3, "minute": 17, "second": 0}
 NEW_RULE_BANK_DELAY = 120  # seconds after start before writing lines for new rules
 BANK_PRIORITY = 9
+RENAME_SETTLE = 5  # seconds to wait for the rest of a device rename before following it in the settings
 
 
 class Watcher:
@@ -153,6 +156,7 @@ class Watcher:
         self.self_alert = SelfAlert(emit, self.resolve)
         self.bootstrap = Bootstrap(self.house, self.memory, notify)
         self._unsubs: list[Callable[[], None]] = []
+        self._renamed: dict[str, str] = {}  # old entity id -> new, waiting to be followed in the settings
 
     # ------------------------------------------------------------------
     # Start and stop
@@ -213,7 +217,34 @@ class Watcher:
 
     @callback
     def _on_registry_update(self, event: Event) -> None:
-        self.house.forget(event.data.get("entity_id", ""))
+        entity_id, old_id = event.data.get("entity_id", ""), event.data.get("old_entity_id")
+        self.house.forget(entity_id)
+        if not old_id or old_id == entity_id:
+            return
+        # A new entity id: keep what was learned now, and follow it in the settings in a moment.
+        # Changing the settings reloads House Watch, and a device rename gives several entities
+        # new ids at once, so wait for them all before doing it.
+        self.house.forget(old_id)
+        carry_over(self.memory, old_id, entity_id)
+        if not self._renamed:
+            self._unsubs.append(async_call_later(self.hass, RENAME_SETTLE, self._follow_renames))
+        self._renamed[old_id] = entity_id
+
+    @callback
+    def _follow_renames(self, _now: datetime | None = None) -> None:
+        """Point the options and the always-tell-me rules at the new entity ids."""
+        renamed, self._renamed = self._renamed, {}
+        options: dict[str, Any] = dict(self.entry.options)
+        rules = {sub.subentry_id: dict(sub.data) for sub in self.entry.subentries.values()}
+        for old_id, entity_id in renamed.items():
+            options = renamed_in(options, old_id, entity_id) or options
+            rules = {key: renamed_in(data, old_id, entity_id) or data for key, data in rules.items()}
+        entries = self.hass.config_entries
+        for sub in list(self.entry.subentries.values()):
+            if rules[sub.subentry_id] != dict(sub.data):
+                entries.async_update_subentry(self.entry, sub, data=rules[sub.subentry_id])
+        if options != dict(self.entry.options):
+            entries.async_update_entry(self.entry, options=options)
 
     # ------------------------------------------------------------------
     # The main flow: one state change, start to finish
