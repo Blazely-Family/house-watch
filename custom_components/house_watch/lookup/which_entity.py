@@ -8,6 +8,12 @@ Only entities House Watch watches can be looked up: the watched domains,
 not ignored, plus meters picked in Configure. People are left out, so chat
 can't be used to track where someone has been; event entities are left out
 of single-entity history because their state is only a timestamp.
+
+A name often fits an appliance's relay or plug rather than its meter (the
+switch is "Water heater", the meter "Water heater power"). When everything
+the name fits sits on one device, and that device has exactly one meter
+picked in Configure, the meter is what was meant: it is the entity House
+Watch has learned starts, stops and run lengths for.
 """
 
 from __future__ import annotations
@@ -42,6 +48,19 @@ def watched_entities(house: House, *, events: bool = False) -> list[State]:
     return [st for st in house.hass.states.async_all() if can_look_up(house, st, events=events)]
 
 
+def picked_meter_meant(house: House, matches: list[State], watched: list[State]) -> str | None:
+    """The one picked meter on the device every match sits on, or None."""
+    devices = {house.info(s.entity_id, s).device_id for s in matches}
+    if len(devices) != 1 or None in devices:
+        return None
+    meters = [
+        s.entity_id
+        for s in watched
+        if house.power_role(s.entity_id) and house.info(s.entity_id, s).device_id in devices
+    ]
+    return meters[0] if len(meters) == 1 else None
+
+
 def which_entity(house: House, text: str) -> str | dict[str, Any]:
     """The entity id for an id or a name, or an error dict."""
     want = " ".join(str(text).split()).lower()
@@ -55,10 +74,13 @@ def which_entity(house: House, text: str) -> str | dict[str, Any]:
     watched = watched_entities(house)
     exact = [s for s in watched if s.name.lower() == want]
     matches = exact or [s for s in watched if want in s.name.lower()]
-    if len(matches) == 1:
-        return matches[0].entity_id
     if not matches:
         return {"error": f"Nothing House Watch watches is called '{text}'."}
+    meter = picked_meter_meant(house, matches, watched)
+    if meter is not None:
+        return meter
+    if len(matches) == 1:
+        return matches[0].entity_id
     return {
         "error": f"'{text}' fits more than one thing. Ask again with one of these entity ids.",
         "did_you_mean": [{"entity_id": s.entity_id, "name": s.name} for s in matches[:MAX_SUGGESTIONS]],

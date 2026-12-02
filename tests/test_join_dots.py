@@ -9,12 +9,15 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import llm
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.house_watch.const import DOMAIN
 from custom_components.house_watch.judge.context import recent_lines
+from custom_components.house_watch.lookup.which_entity import which_entity
 from custom_components.house_watch.models import Candidate, Evidence, Finding, Observation
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
@@ -223,6 +226,23 @@ async def test_a_second_opinion_that_runs_out_of_time_changes_nothing(hass: Home
     assert w.llm_available is True  # the thinker being slow says nothing about the main model
 
 
+async def test_a_second_opinion_with_no_headline_still_counts(hass: HomeAssistant) -> None:
+    async def fake_generate(call: ServiceCall):
+        if call.data["entity_id"] == "ai_task.thinker":
+            return _verdict("log", headline="")  # stood down, and nothing to say about it
+        return _verdict("advise", headline="Side door opened.")
+
+    hass.services.async_register("ai_task", "generate_data", fake_generate, supports_response=SupportsResponse.ONLY)
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.fast", "second_opinion_entity": "ai_task.thinker"})
+    w = entry.runtime_data
+    w.switches["shadow_mode"] = False
+    _candidate(w)
+    await _judge(hass, w)
+    rec = w.records[-1]
+    assert rec.severity == "log" and rec.headline == "Side door opened."
+    assert rec.llm["second_opinion"]["outcome"] == "changed the verdict"
+
+
 async def test_a_conversation_agent_can_give_the_second_opinion(hass: HomeAssistant) -> None:
     asks: list[ServiceCall] = []
     said: list[ServiceCall] = []
@@ -287,6 +307,23 @@ async def test_chat_can_look_up_history_what_else_changed_and_how_often(hass: Ho
     w.memory.baseline.add_transition("binary_sensor.side_door", "on", dt_util.now(), True)
     often = await call("house_watch_how_often", {"entity": "Side door"})
     assert often["learned"][0]["state"] == "on" and often["learned"][0]["times_seen"] == 1
+
+
+async def test_a_name_that_fits_the_relay_looks_up_the_picked_meter_beside_it(hass: HomeAssistant) -> None:
+    entry = await _setup(hass, {"load_sensors": ["sensor.water_heater_power"]})
+    device = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("test", "heater")})
+    entities = er.async_get(hass)
+    entities.async_get_or_create("switch", "test", "relay", suggested_object_id="water_heater", device_id=device.id)
+    entities.async_get_or_create(
+        "sensor", "test", "power", suggested_object_id="water_heater_power", device_id=device.id
+    )
+    hass.states.async_set("switch.water_heater", "on", {"friendly_name": "Water heater"})
+    hass.states.async_set("sensor.water_heater_power", "0", POWER | {"friendly_name": "Water heater power"})
+    hass.states.async_set("switch.water_pump", "on", {"friendly_name": "Water pump"})
+    w = entry.runtime_data
+    assert which_entity(w.house, "Water heater") == "sensor.water_heater_power"  # the meter, not the relay
+    assert which_entity(w.house, "switch.water_heater") == "switch.water_heater"  # an id is taken as given
+    assert "did_you_mean" in which_entity(w.house, "water")  # two devices: still asks which
 
 
 async def test_meters_and_second_opinion_can_be_picked_in_configure(hass: HomeAssistant) -> None:
