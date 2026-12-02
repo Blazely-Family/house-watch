@@ -110,3 +110,9 @@ def test_dedupe_keys_drop_times_and_numbers():
     assert normalise_key("2026-12-02T14:17:kitchen_power_spike") == "kitchen_power_spike"
     assert normalise_key("Front gate open 14:05 for 12 min") == "front_gate_open_for_min"
     assert normalise_key("opening:binary_sensor.door_2") == "opening_binary_sensor.door_2"
+
+
+def test_dedupe_keys_drop_glued_times():
+    from custom_components.house_watch.triage import normalise_key
+
+    assert normalise_key("1431_vehicle_intrusion") == "vehicle_intrusion"

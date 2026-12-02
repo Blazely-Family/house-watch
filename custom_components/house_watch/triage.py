@@ -104,7 +104,7 @@ def build_instructions(
     return "\n".join(p for p in parts if p)
 
 
-_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d+\b")
+_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}(?::\d{2})?|\d{3,}|\b\d+\b")
 
 
 def normalise_key(raw: Any) -> str:

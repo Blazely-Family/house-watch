@@ -107,6 +107,7 @@ MAX_GUIDANCE = 50
 MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
+STALE_EVENT_SECONDS = 120  # an event entity reporting an older event is replaying it
 NOVEL_SECONDS = 7 * 24 * 3600  # an entity created more recently than this is new to the house
 
 
@@ -399,12 +400,17 @@ class Watcher:
 
         now_dt = dt_util.now()
         ts = now_dt.timestamp()
-        if domain != "event":
+        # Entities restored at startup or coming back after an outage replay
+        # their last state; that isn't something happening now.
+        if domain == "event":
+            if old is None or old.state == STATE_UNAVAILABLE or _stale_event(new.state, ts):
+                return
+        else:
             self._note_since(entity_id, new.state, ts)
-        if domain not in ("event", "sensor") and (old is None or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)):
-            # Coming back after a restart or an outage isn't something happening.
-            self._check_rules_for(entity_id, new)
-            return
+            if old is None or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                if domain != "sensor":
+                    self._check_rules_for(entity_id, new)
+                return
         self.last_event_ts = ts
         attrs: dict[str, Any] = {}
         value = new.state
@@ -1697,3 +1703,9 @@ def _history_point(s: Any) -> tuple[float, str]:
     ts = s.get("last_changed")
     ts = ts.timestamp() if isinstance(ts, datetime) else dt_util.parse_datetime(str(ts)).timestamp()
     return ts, str(s.get("state"))
+
+
+def _stale_event(state: str, now: float) -> bool:
+    """An event entity's state is when the event happened; old ones are replays."""
+    when = dt_util.parse_datetime(state)
+    return when is None or now - when.timestamp() > STALE_EVENT_SECONDS
