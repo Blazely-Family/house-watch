@@ -45,6 +45,7 @@ from .const import (
     CONF_SPEAKERS,
     CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
+    CONF_WEATHER,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
     DOMAIN,
@@ -108,6 +109,8 @@ MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
 SINCE_VERSION = 2
+WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy", "windy", "windy-variant"}
+WINDY_GUST = {"km/h": 50, "mph": 31, "m/s": 14, "kn": 27}  # gusts that move doors
 STALE_EVENT_SECONDS = 120  # an event entity reporting an older event is replaying it
 NOVEL_SECONDS = 7 * 24 * 3600  # an entity created more recently than this is new to the house
 
@@ -333,7 +336,37 @@ class Watcher:
         alarm = self._state(self.options.get(CONF_ALARM_PANEL))
         if alarm:
             ctx["alarm"] = alarm
+        weather = self._weather()
+        if weather:
+            ctx["weather"] = weather
         return ctx
+
+    def _wet_or_windy(self) -> str | None:
+        """The weather, when it's the kind that makes an open door matter."""
+        st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+        if st is None:
+            return None
+        gust = st.attributes.get("wind_gust_speed")
+        windy = isinstance(gust, (int, float)) and gust >= WINDY_GUST.get(st.attributes.get("wind_speed_unit"), 50)
+        if st.state in WET_CONDITIONS or windy:
+            return self._weather()
+        return None
+
+    def _weather(self) -> str | None:
+        """Current conditions in a few words, from the chosen weather entity."""
+        st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+        if st is None or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return None
+        a = st.attributes
+        parts = [st.state.replace("-", " ")]
+        if a.get("temperature") is not None:
+            parts.append(f"{a['temperature']}{a.get('temperature_unit', '')}")
+        unit = a.get("wind_speed_unit", "")
+        if a.get("wind_speed") is not None:
+            parts.append(f"wind {a['wind_speed']} {unit}".strip())
+        if a.get("wind_gust_speed") is not None:
+            parts.append(f"gusts {a['wind_gust_speed']} {unit}".strip())
+        return ", ".join(parts)
 
     def _person_for_user(self, user_id: str) -> str | None:
         for st in self.hass.states.async_all("person"):
@@ -655,7 +688,7 @@ class Watcher:
         if not lines:
             self._last_review_sig = None
             return
-        sig = "|".join(sorted(ids))
+        sig = "|".join(sorted(ids)) + f"|{self._wet_or_windy()}"
         if sig == self._last_review_sig:
             return
         self._last_review_sig = sig
@@ -703,6 +736,7 @@ class Watcher:
         floor = self.tunables["long_running_minutes"] * 60
         lines: list[str] = []
         ids: list[str] = []
+        wet = self._wet_or_windy()
         for st in self.hass.states.async_all():
             if st.domain not in WATCHED_DOMAINS or st.domain in {"sensor", "event", "person"}:
                 continue
@@ -714,6 +748,11 @@ class Watcher:
             if st.domain == "binary_sensor" and info.device_class in ("motion", "occupancy", "presence", None):
                 continue
             elapsed = now - self._since_ts(st)
+            if wet and info.device_class in OPENING_DEVICE_CLASSES and st.domain in ("binary_sensor", "cover"):
+                # Weather turned: every open door, window and gate is worth a look.
+                lines.append(f"{st.entity_id} — {info.name}: {st.state} for {int(elapsed / 60)} min, in {wet}")
+                ids.append(st.entity_id)
+                continue
             if elapsed >= ALWAYS_ON_SECONDS and not self.baseline.durations.get(st.entity_id, {}).get(st.state):
                 continue  # never seen it leave this state: that's just how it is
             typical = self.baseline.typical_duration(st.entity_id, st.state)

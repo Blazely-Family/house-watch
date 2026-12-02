@@ -32,6 +32,7 @@ from .const import (
     CONF_SPEAKERS,
     CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
+    CONF_WEATHER,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
     DOMAIN,
@@ -79,6 +80,9 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
             ),
             vol.Optional(CONF_ALARM_PANEL, description=opt(CONF_ALARM_PANEL)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="alarm_control_panel")
+            ),
+            vol.Optional(CONF_WEATHER, description=opt(CONF_WEATHER)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="weather")
             ),
             vol.Optional(CONF_ANNOUNCE_SCRIPT, description=opt(CONF_ANNOUNCE_SCRIPT)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="script")

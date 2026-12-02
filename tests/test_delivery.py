@@ -356,3 +356,31 @@ async def test_restored_and_stale_events_are_not_activity(hass: HomeAssistant) -
     )
     await hass.async_block_till_done()
     assert [o for o in w.timeline if o.entity_id == "event.gate_vehicle"]
+
+
+async def test_weather_reaches_the_judgement(hass: HomeAssistant) -> None:
+    hass.states.async_set(
+        "weather.home",
+        "pouring",
+        {
+            "temperature": 11,
+            "temperature_unit": "°C",
+            "wind_speed": 30,
+            "wind_gust_speed": 55,
+            "wind_speed_unit": "km/h",
+        },
+    )
+    entry = await _setup(hass, options={"weather": "weather.home"})
+    assert entry.runtime_data._context()["weather"] == "pouring, 11°C, wind 30 km/h, gusts 55 km/h"
+
+
+async def test_open_doors_are_reviewed_when_it_rains(hass: HomeAssistant) -> None:
+    hass.states.async_set("weather.home", "sunny", {"wind_gust_speed": 10, "wind_speed_unit": "km/h"})
+    hass.states.async_set("binary_sensor.back_door", "on", {"device_class": "door"})
+    entry = await _setup(hass, options={"weather": "weather.home"})
+    w = entry.runtime_data
+    assert "binary_sensor.back_door" not in w._long_running()[1]
+    hass.states.async_set("weather.home", "pouring", {"wind_gust_speed": 10, "wind_speed_unit": "km/h"})
+    assert "binary_sensor.back_door" in w._long_running()[1]
+    hass.states.async_set("weather.home", "cloudy", {"wind_gust_speed": 70, "wind_speed_unit": "km/h"})
+    assert "binary_sensor.back_door" in w._long_running()[1]
