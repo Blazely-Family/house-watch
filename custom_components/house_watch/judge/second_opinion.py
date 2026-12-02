@@ -4,7 +4,8 @@ In:  the brief the fast model was given, its verdict, and the entities it
      may name.
 Out: an Opinion: the thinking model's verdict (checked by judge/validate.py),
      or none when it ran out of time or gave nothing usable, in which case
-     the first answer stands.
+     the first answer stands. A verdict that comes back with no headline
+     keeps the first headline.
 
 Thinking is rationed by the clock, not switched on for everything. Only
 "advise" and "alert" verdicts get a second look, and only for as long as
@@ -129,6 +130,10 @@ class SecondOpinion:
             )
             if isinstance(answer, dict) and not answer.get("dedupe_key"):
                 answer["dedupe_key"] = first["dedupe_key"]
+        # A model that stands a verdict down often leaves the headline blank ("nothing to say").
+        # The verdict is still good, so keep the first headline rather than throw the answer away.
+        if isinstance(answer, dict) and not str(answer.get("headline") or "").strip():
+            answer["headline"] = first["headline"]
         seconds = round(time.monotonic() - started, 1)
         verdict = validate(answer, allowed) if answer is not None else None
         if verdict is None:
