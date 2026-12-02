@@ -4,6 +4,8 @@
   left the matching state, or House Watch's own health recovered.
 * resolve_if_rested: an entity went back to a resting state (closed, off,
   locked...); any finding about it whose entities are all resting is done.
+* resolve_about: a meter said its own situation is over (voltage back in
+  range, extra load gone); findings about that meter alone are done.
 
 In:  the findings, what cleared, and a way to stop pending escalations.
 Out: True when anything changed. Resolved findings drop off the advisory list.
@@ -43,6 +45,17 @@ def resolve_if_rested(
             and entity_id in rec.entity_ids
             and all(state_of(e) in RESTING_STATES for e in rec.entity_ids)
         ):
+            rec.resolved = True
+            cancel_escalation(rec.id)
+            changed = True
+    return changed
+
+
+def resolve_about(records: Iterable[Finding], entity_id: str, cancel_escalation: Callable[[str], None]) -> bool:
+    """Resolve open findings that are about this entity and nothing else."""
+    changed = False
+    for rec in records:
+        if not rec.resolved and rec.entity_ids and set(rec.entity_ids) == {entity_id}:
             rec.resolved = True
             cancel_escalation(rec.id)
             changed = True

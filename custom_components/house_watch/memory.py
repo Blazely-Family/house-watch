@@ -10,12 +10,15 @@ Saved across restarts:
 * fired:        when each always-tell-me rule fired this week.
 * guidance, changes: standing guidance from the household, and the undo log.
 * since:        when each entity really entered its current state.
+* pairs:        which changes usually follow which (learn/pairs.py).
+* power_learned: the picked meters already learned from history (learn/bootstrap_power.py).
 
 Kept only while running (rebuilt after a restart):
 
 * timeline:     the last two hours of observations.
 * last_motion:  area -> when motion was last seen there.
 * last_event_ts: when the house last reported anything (for the health check).
+* loads, supplies, volts: what each meter picked in Configure is doing (power/).
 
 Nodes are handed the parts they need. Only this file knows the storage format.
 """
@@ -30,8 +33,12 @@ from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, MAX_RECORDS, STORAGE_VERSION
 from .learn.baseline import Baseline
+from .learn.pairs import Pairs
 from .models import Finding, Observation
 from .personality.phrase_bank import PhraseBank
+from .power.load_state import Load
+from .power.supply_state import Supply
+from .power.voltage_state import Voltage
 
 # Bump when the way `since` is learned from history changes, so it is learned again.
 SINCE_VERSION = 2
@@ -57,10 +64,15 @@ class Memory:
         self.changes: list[dict[str, Any]] = []
         self.since: dict[str, list[Any]] = {}  # entity_id -> [state, ts]
         self.since_seeded = False
+        self.pairs = Pairs()
+        self.power_learned: list[str] = []
         # Not saved
         self.timeline: deque[Observation] = deque()
         self.last_motion: dict[str, float] = {}
         self.last_event_ts: float | None = None
+        self.loads: dict[str, Load] = {}
+        self.supplies: dict[str, Supply] = {}
+        self.volts: dict[str, Voltage] = {}
 
     async def async_load(self) -> bool:
         """Restore from storage. Returns True when `since` was learned by the current method."""
@@ -77,6 +89,8 @@ class Memory:
         self.changes = list(data.get("changes", []))
         self.since = {k: list(v) for k, v in data.get("since", {}).items()}
         self.since_seeded = data.get("since_version") == SINCE_VERSION
+        self.pairs = Pairs.from_dict(data.get("pairs"))
+        self.power_learned = list(data.get("power_learned", []))
         return self.since_seeded
 
     def to_dict(self) -> dict[str, Any]:
@@ -93,6 +107,8 @@ class Memory:
             "changes": self.changes[-MAX_CHANGES:],
             "since": self.since,
             "since_version": SINCE_VERSION if self.since_seeded else 0,
+            "pairs": self.pairs.to_dict(),
+            "power_learned": self.power_learned,
         }
 
     def save_later(self) -> None:

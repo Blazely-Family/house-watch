@@ -23,12 +23,14 @@ from custom_components.house_watch.detect.moment import Moment
 from custom_components.house_watch.findings.lookup import find, open_advisories
 from custom_components.house_watch.findings.resolve import resolve_if_rested, resolve_key
 from custom_components.house_watch.house.known_plates import parse_known_plates
+from custom_components.house_watch.house.settings import Settings
 from custom_components.house_watch.household.guidance import add_guidance, remove_guidance, set_guidance
 from custom_components.house_watch.household.snooze import is_snoozed, snooze
 from custom_components.house_watch.household.undo import undo_last_change
 from custom_components.house_watch.ingest import (
     attribute_only,
     event_details,
+    ignored_entity,
     plate_owner,
     replay,
     requested_by,
@@ -55,10 +57,16 @@ from custom_components.house_watch.rules.rule import AlwaysRule
 class FakeHouse:
     """Answers the few questions ingest nodes ask."""
 
-    def __init__(self, *, device_class=None, excluded=False, plates="", people=None):
+    def __init__(self, *, device_class=None, excluded=False, plates="", people=None, picked=None):
         self._info = EntityInfo(excluded, "Thing", device_class, "area_1", "Area One", "dev_1")
         self._plates = parse_known_plates(plates)
         self._people = people or {}
+        self._picked = picked or {}
+        self.settings = Settings()
+        self.anyone_home = True
+
+    def power_role(self, entity_id):
+        return self._picked.get(entity_id)
 
     def info(self, entity_id, state):
         return self._info
@@ -107,6 +115,11 @@ def test_gates_say_why_they_drop() -> None:
     assert unavailable.check(_change("event.x", "unavailable", "x"), house) is None
     assert attribute_only.check(_change("light.x", "on", "on"), house)
     assert text_sensor.check(_change("sensor.x", "hello", "hi"), FakeHouse(device_class=None))
+    # A meter picked in Configure is always watched, even when it is a helper or carries the ignore label.
+    picked = FakeHouse(device_class=None, excluded=True, picked={"sensor.x": "supply"})
+    assert text_sensor.check(_change("sensor.x", "12", "10"), picked) is None
+    assert ignored_entity.check(_change("sensor.x", "12", "10"), picked) is None
+    assert ignored_entity.check(_change("sensor.y", "12", "10"), picked)
     assert text_sensor.check(_change("sensor.x", "21", "20"), FakeHouse(device_class="temperature")) is None
 
 

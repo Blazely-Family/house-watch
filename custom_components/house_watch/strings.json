@@ -6,6 +6,7 @@
         "description": "Everything here can be changed later in Configure. Add 'always tell me' rules from the integration page.",
         "data": {
           "ai_task_entity": "AI task (LLM)",
+          "second_opinion_entity": "Second opinion (thinking model)",
           "dark_entity": "Darkness sensor",
           "persons": "People",
           "alarm_panel": "Alarm panel",
@@ -22,10 +23,14 @@
           "known_plates": "Known number plates",
           "quiet_areas": "Quiet areas",
           "cameras": "Cameras House Watch may look through",
-          "talkback_message": "Talk-back line"
+          "talkback_message": "Talk-back line",
+          "load_sensors": "Appliance power meters",
+          "supply_sensors": "Whole-house or phase power meters",
+          "voltage_sensors": "Supply voltage sensors"
         },
         "data_description": {
           "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
+          "second_opinion_entity": "Optional. A slower model that checks anything House Watch is about to advise or alert on, within the Second opinion time limit. Pick an AI Task with thinking switched on, or a conversation agent, which can also use the House Watch lookup tools. Give a conversation agent the House Watch tools only, never device control. If it runs out of time, the first answer stands.",
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
@@ -42,7 +47,10 @@
           "known_plates": "One vehicle per line, such as \"ABC123, ABC1Z3 = Sam's ute\". Put the camera's usual misreads before the = too. The name is optional. Stored only in Home Assistant.",
           "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
           "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
-          "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
+          "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default.",
+          "load_sensors": "Power sensors that each measure one appliance or circuit, such as a hot water cylinder, dryer or car charger. House Watch turns each into 'started' and 'stopped' (see the Load running threshold) and learns how often it runs and for how long. The model is told an appliance started, never the watts.",
+          "supply_sensors": "Power sensors that measure the whole house or one phase. House Watch tells you when one carries more than the appliances above explain, for longer than the Unexplained load settings allow. It works out which appliance is on which phase by itself.",
+          "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute."
         }
       }
     },
@@ -63,6 +71,7 @@
         "title": "House Watch settings",
         "data": {
           "ai_task_entity": "AI task (LLM)",
+          "second_opinion_entity": "Second opinion (thinking model)",
           "dark_entity": "Darkness sensor",
           "persons": "People",
           "alarm_panel": "Alarm panel",
@@ -79,10 +88,14 @@
           "known_plates": "Known number plates",
           "quiet_areas": "Quiet areas",
           "cameras": "Cameras House Watch may look through",
-          "talkback_message": "Talk-back line"
+          "talkback_message": "Talk-back line",
+          "load_sensors": "Appliance power meters",
+          "supply_sensors": "Whole-house or phase power meters",
+          "voltage_sensors": "Supply voltage sensors"
         },
         "data_description": {
           "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
+          "second_opinion_entity": "Optional. A slower model that checks anything House Watch is about to advise or alert on, within the Second opinion time limit. Pick an AI Task with thinking switched on, or a conversation agent, which can also use the House Watch lookup tools. Give a conversation agent the House Watch tools only, never device control. If it runs out of time, the first answer stands.",
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
@@ -99,7 +112,10 @@
           "known_plates": "One vehicle per line, such as \"ABC123, ABC1Z3 = Sam's ute\". Put the camera's usual misreads before the = too. The name is optional. Stored only in Home Assistant.",
           "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
           "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
-          "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
+          "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default.",
+          "load_sensors": "Power sensors that each measure one appliance or circuit, such as a hot water cylinder, dryer or car charger. House Watch turns each into 'started' and 'stopped' (see the Load running threshold) and learns how often it runs and for how long. The model is told an appliance started, never the watts.",
+          "supply_sensors": "Power sensors that measure the whole house or one phase. House Watch tells you when one carries more than the appliances above explain, for longer than the Unexplained load settings allow. It works out which appliance is on which phase by itself.",
+          "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute."
         }
       },
       "guidance": {
@@ -261,6 +277,9 @@
       },
       "talk_back": {
         "name": "Talk back"
+      },
+      "second_opinion": {
+        "name": "Second opinion"
       }
     },
     "number": {
@@ -290,6 +309,24 @@
       },
       "windy_gust": {
         "name": "Windy gust"
+      },
+      "load_running_watts": {
+        "name": "Load running threshold"
+      },
+      "unexplained_load_watts": {
+        "name": "Unexplained load threshold"
+      },
+      "unexplained_load_minutes": {
+        "name": "Unexplained load for at least"
+      },
+      "voltage_low": {
+        "name": "Voltage low"
+      },
+      "voltage_high": {
+        "name": "Voltage high"
+      },
+      "second_opinion_seconds": {
+        "name": "Second opinion time limit"
       }
     },
     "select": {

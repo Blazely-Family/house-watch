@@ -6,13 +6,33 @@ A Home Assistant integration that keeps an eye on the whole house and tells you 
 
 ## How it works
 
-1. **Watches everything.** Every state change in the common device domains is observed. There is no opt-in list. Entities carrying the ignore label (default `house_watch_ignore`), every entity of a device carrying it, diagnostic and config entities, helpers derived from other entities (groups, min/max, integrals, utility meters, statistics, derivatives, times of day, thresholds, trends) and House Watch's own entities are skipped. Numeric sensors are judged by value against their normal for the hour, not on every tick.
+1. **Watches everything.** Every state change in the common device domains is observed. There is no opt-in list. Entities carrying the ignore label (default `house_watch_ignore`), every entity of a device carrying it, diagnostic and config entities, helpers derived from other entities (groups, min/max, integrals, utility meters, statistics, derivatives, times of day, thresholds, trends) and House Watch's own entities are skipped. Numeric sensors are judged by value against their normal for the hour, not on every tick. Power and voltage meters you pick in the settings are handled differently: see *Power* below.
 2. **Learns normal.** For every entity it counts how often each state happens per hour of day, weekday or weekend, and whether anyone was home; how long active states usually last; and the usual value of numeric sensors. It bootstraps from the last 28 days of recorder history, then keeps learning.
-3. **Gathers evidence.** For each change it looks at what happened just before on the same device or in the same area: access-control grants, locks unlocking, covers being commanded, button presses, motion and person detection.
+3. **Gathers evidence and joins the dots.** For each change it looks at what happened just before on the same device or in the same area: access-control grants, locks unlocking, covers being commanded, button presses, motion and person detection. Then code, not the model, does the looks a person would do every time: what else changed anywhere in the house just before, what this change usually follows (learned by counting, for example "usually follows the doorbell, 12 of 14 times"), whether that usual cause is missing this time, how often it has happened before and how long it usually lasts.
 4. **Shortlists.** A change becomes a candidate when it is rare for the time, comes from an entity added to Home Assistant in the last week, is an opening with no request and nobody nearby at night or while away, is activity while away, involves a number plate that isn't on the known list and hasn't been seen on three earlier days (repeat sightings within 15 minutes count as one visit), or is a numeric value far from normal for the hour (by at least 4 standard deviations and 20%).
-5. **Judges.** Candidates arriving within 20 seconds are batched into one call to an AI Task entity (for example from the Ollama integration). The model answers in a fixed structure: ignore, log, advise or alert, a short headline, a reason, and a dedupe key. Answers that don't validate are dropped. The model can't control anything.
+5. **Judges.** Candidates arriving within 20 seconds are batched into one call to an AI Task entity (for example from the Ollama integration). The brief carries the joined dots and House Watch's own earlier findings about the same things (how many in the last two weeks, how they were judged, what the household said), so it isn't starting from nothing each time. The model answers in a fixed structure: ignore, log, advise or alert, a short headline, a reason, and a dedupe key. Answers that don't validate are dropped. The model can't control anything.
 6. **Situation review.** Every few minutes, things that have been on, open or running longer than usual are handed to the model to spot problems no rule describes, such as heating running with a door open. Durations survive restarts, and things that have held one state for over a week without ever being seen otherwise (a fridge plug, an always-on screen) are treated as their normal state.
 7. **Always tell me.** A small set of rules you configure in the UI as a deterministic floor. They fire without the LLM.
+
+## Power: appliances, unexplained load and voltage
+
+Raw watts mean little to a language model, and "unusual for this hour" is the wrong test for anything that runs in bursts: a hot water cylinder reheating looks like a huge spike every time. So you can pick meters in the settings, and House Watch turns their readings into plain facts. The model never sees the numbers.
+
+- **Appliance power meters.** Each becomes *started* and *stopped* (at the *Load running threshold*, stopping below half of it). A start or stop is never judged on its own; it sits in the recent activity so it can explain other things, such as a jump at the main meter or a pump running after a tap opened. House Watch learns how often each runs and for how long, and raises one that has run more than twice its usual time.
+- **Whole-house or phase power meters.** House Watch works out which appliance is on which meter by matching each start to the step it causes, takes the running appliances off, and compares what's left with the quietest that meter has been in the last hour. Extra at or above the *Unexplained load threshold* that lasts *Unexplained load for at least* is raised, once, with the appliances running at the time and how often extra load that size has been seen before. Episodes are remembered by size, so something that often runs for ten minutes isn't raised at five.
+- **Supply voltage sensors.** Raised when one stays outside *Voltage low* to *Voltage high* for a minute (216 to 253 V by default, which is 230 V +10% / -6%; set them for your own supply), and closed when it comes back.
+
+A picked meter is always watched for this job, even if it's a helper or carries the ignore label, and it skips the "unusual value for the hour" test. When you first pick meters, House Watch replays up to 28 days of their recorded history through the same logic, so it knows how your appliances usually run from day one.
+
+## Second opinion
+
+A small fast model answers in a couple of seconds but can miss things; a thinking model is better and far slower. So thinking is rationed by the clock. Pick a *Second opinion* entity in the settings and anything the fast model wants to **advise** or **alert** on is checked by it, within the *Second opinion time limit* (30 seconds by default). Things it would only log or ignore never get a second look.
+
+- An advisory waits for the second opinion, since nobody is waiting on an advisory.
+- An alert is delivered first and checked after. If the second opinion disagrees, the alert is stood down: closed, and it stops escalating.
+- If the time runs out, or the answer is unusable, the first answer stands. A slow second opinion never marks the main model as unavailable.
+
+The entity can be an AI Task with thinking switched on, or a conversation agent. A conversation agent can also use the lookup tools below before it answers. Give that agent the **House Watch** tools only, never device control: it reads text that comes from outside the house (number plates, detected text), so it should be able to look at anything and touch nothing. The *Second opinion* switch turns it off without clearing the setting, and each finding records what the second opinion said.
 
 ## Delivery and smart routing
 
@@ -49,6 +69,7 @@ House Watch registers an LLM API called **House Watch**. Select it on a conversa
 - "The gate opening at 8 on weekdays is the school run." It offers to remember that as standing guidance, which is read before every judgement.
 - "Don't tell me about that again." It offers to silence that situation, for some hours or for good. Always-tell-me rules can only be paused for 24 hours by chat; edit the rule to change it for good.
 - "Undo that."
+- "What caused that jump at 11?" It can look things up in Home Assistant's recorded history: what one sensor or device did over the last hours (lowest, highest, and how often it rose and for how long), everything that changed around a finding or a time, and how often a thing happens. These lookups are read-only, cover only what House Watch watches (plus the meters you picked), and never people's whereabouts.
 
 Every change is previewed and needs a yes. Only Home Assistant administrators can change anything; everyone else can ask. The tools can't control devices. Guidance is also listed in `sensor.house_watch_guidance` and editable under *Configure → Standing guidance*, and through `house_watch.add_guidance` / `house_watch.remove_guidance`.
 
@@ -70,8 +91,8 @@ One **House Watch** device holds everything:
 - `sensor.house_watch_last_seen`: the latest camera description, with timing.
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
-- Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back.
-- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, escalate after, windy gust.
+- Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back, second opinion.
+- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, second opinion time limit.
 - Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services
@@ -89,9 +110,11 @@ One **House Watch** device holds everything:
 3. In **House notes**, describe anything Home Assistant can't know: which camera watches which door, which cameras are next to each other, routines. The model reads these before every judgement.
 4. Optionally set a weather entity plus live rain-rate and wind-gust sensors (the weather goes to every judgement, and any open door, window or gate is reviewed while it rains or gusts pass the *Windy gust* setting), a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
 5. In **Known plates**, list your household's and regular visitors' vehicles, one per line, such as `ABC123, ABC1Z3 = Sam's ute`. Put a camera's usual misreads before the `=` with the real plate; the name is optional. Known vehicles are never news on their own, and the name is used in headlines and chat instead of "unfamiliar car". Matching is exact (ignoring spaces and punctuation), so a stranger's plate one character off is never mistaken for yours.
-6. Add any *always tell me* rules from the integration page.
-7. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
-8. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
+6. Optionally pick power meters: one per appliance or circuit you care about (hot water, dryer, car charger), your whole-house or per-phase meters, and a supply voltage sensor. See *Power* above.
+7. Add any *always tell me* rules from the integration page.
+8. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
+9. Optionally add a second AI Task or conversation agent with thinking switched on and pick it as the *Second opinion*.
+10. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
 House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
@@ -102,10 +125,11 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | Folder | Stage | In → out |
 | --- | --- | --- |
 | `ingest/` | Gates drop what isn't worth watching (unwatched domain, unavailable, attribute-only, ignored, text sensor, replay); enrichers add event details, colour, plate owner and who pressed it | state change → Observation |
-| `learn/` | Timeline, last motion, when each thing entered its state, the picture of normal, and the history bootstrap | Observation → updated baseline |
-| `detect/` | Gather evidence, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, unknown plate, numeric spike | Moment → reason or nothing |
+| `power/` | Meters picked in the settings: is this appliance running, is this supply carrying more than the appliances explain, is the voltage in range | reading → fact in words, or nothing |
+| `learn/` | Timeline, last motion, when each thing entered its state, the picture of normal, which changes follow which, and the history bootstraps | Observation → updated baseline |
+| `detect/` | Gather evidence, what changed just before, join the dots in words, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, unknown plate, numeric spike | Moment → reason or nothing |
 | `batch/` | Early snapshot, wait 20 s, split into 12s, prioritise | candidates → jobs |
-| `judge/` | Ask the LLM (one place), build prompts, validate answers, fall back when it's down | job → Finding |
+| `judge/` | Ask the LLM (one place), build prompts, validate answers, the timed second opinion, fall back when it's down | job → Finding |
 | `deliver/` | Snoozed, cooldown, route, too late to speak, pick panels and phones, speak, push, talk back, escalate | Finding → speech, push, advisory |
 | `rules/` | Always-tell-me rules: matches, due, headline | state → Finding |
 | `review/` | In scope, wet or windy opening, always on, longer than usual | every state → review job |
@@ -113,8 +137,9 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | `personality/` | The phrase bank and its nightly writer | rules → lines |
 | `household/` | Acknowledge, feedback, snooze, guidance, undo | what people say → memory |
 | `findings/` | Resolve and look up findings | findings → views |
+| `lookup/` | Read-only questions about recorded history, for chat and the second opinion: which entity, its history, what changed around a moment, how often | question → small dict of facts |
 
-Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather); `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py` has one small test per node; the other test files run House Watch end to end.
+Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather); `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py` and `tests/test_join_dots_nodes.py` have one small test per node; the other test files run House Watch end to end.
 
 ## Privacy
 

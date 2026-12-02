@@ -2,8 +2,9 @@
 
 In:  the candidates of a triage job, and why the LLM couldn't judge them.
 Out: a plainly worded advisory Finding for each serious candidate (an
-     unexplained opening, or anything while away). Everything else is
-     skipped, so a dead LLM doesn't turn into a flood of noise.
+     unexplained opening, anything while away, voltage out of range, or
+     load nothing explains). Everything else is skipped, so a dead LLM
+     doesn't turn into a flood of noise.
 """
 
 from __future__ import annotations
@@ -18,9 +19,12 @@ from ..models import Candidate, Finding
 _LOGGER = logging.getLogger(__name__)
 
 
+SERIOUS_WORDS = ("no request", "away", "supply voltage", "no known load explains")
+
+
 def is_serious(cand: Candidate) -> bool:
-    """Openings nobody asked for, and anything while away."""
-    return any("no request" in r or "away" in r for r in cand.reasons)
+    """Openings nobody asked for, anything while away, and the two power checks."""
+    return any(word in r for r in cand.reasons for word in SERIOUS_WORDS)
 
 
 def fallback_findings(candidates: list[Candidate], why: str, profile: str) -> list[Finding]:

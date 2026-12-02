@@ -26,6 +26,15 @@ CONF_KNOWN_PLATES: Final = "known_plates"
 CONF_QUIET_AREAS: Final = "quiet_areas"
 CONF_CAMERAS: Final = "cameras"
 CONF_TALKBACK_MESSAGE: Final = "talkback_message"
+CONF_LOAD_SENSORS: Final = "load_sensors"
+CONF_SUPPLY_SENSORS: Final = "supply_sensors"
+CONF_VOLTAGE_SENSORS: Final = "voltage_sensors"
+CONF_SECOND_OPINION: Final = "second_opinion_entity"
+
+# What a meter picked in Configure is for (power/roles.py)
+ROLE_LOAD: Final = "load"
+ROLE_SUPPLY: Final = "supply"
+ROLE_VOLTAGE: Final = "voltage"
 
 DEFAULT_IGNORE_LABEL: Final = "house_watch_ignore"
 DEFAULT_PERSONA: Final = (
@@ -72,6 +81,12 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "long_running_minutes": (10, 1, 240, 1, "min"),
     "escalate_after": (3, 1, 30, 1, "min"),
     "windy_gust": (60, 20, 150, 5, "km/h"),
+    "load_running_watts": (100, 5, 5000, 5, "W"),
+    "unexplained_load_watts": (1500, 100, 20000, 100, "W"),
+    "unexplained_load_minutes": (5, 1, 120, 1, "min"),
+    "voltage_low": (216, 150, 240, 1, "V"),
+    "voltage_high": (253, 230, 290, 1, "V"),
+    "second_opinion_seconds": (30, 5, 300, 5, "s"),
 }
 
 # Switches: key -> default
@@ -82,6 +97,7 @@ SWITCHES: Final[dict[str, bool]] = {
     "situation_review": True,
     "vision": True,
     "talk_back": False,
+    "second_opinion": True,
 }
 
 # Storage

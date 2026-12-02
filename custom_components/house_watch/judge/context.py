@@ -5,6 +5,9 @@ Out: short lists of lines for the prompt:
 
 * right_now:      local time, profile, dark, people home, alarm, weather.
 * recent_lines:   the last half hour of changes (no numeric readings), oldest first.
+                  Loads starting and stopping (power/) are in it, in words.
+* earlier_lines:  what House Watch itself decided about the same things in
+                  the last two weeks: a count by verdict, then the latest few.
 * feedback_lines: what the household said about similar findings (up to 5).
 * guidance_lines: the household's standing guidance.
 """
@@ -24,6 +27,8 @@ if TYPE_CHECKING:
 
 MAX_RECENT_LINES = 40
 MAX_FEEDBACK_LINES = 5
+EARLIER_DAYS = 14
+MAX_EARLIER_LINES = 5
 
 
 def right_now(house: House) -> dict[str, Any]:
@@ -53,6 +58,24 @@ def recent_lines(memory: Memory, minutes: int = 30) -> list[str]:
         t = dt_util.as_local(dt_util.utc_from_timestamp(o.ts)).strftime("%H:%M:%S")
         lines.append(f"{t} {o.short()}")
     return lines[-MAX_RECENT_LINES:]
+
+
+def earlier_lines(memory: Memory, entity_ids: set[str]) -> list[str]:
+    """Earlier findings about these entities: how many and how they were judged, then the latest few."""
+    start = time.time() - EARLIER_DAYS * 86400
+    recs = [r for r in memory.records if r.ts >= start and entity_ids & set(r.entity_ids)]
+    if not recs:
+        return []
+    by_verdict: dict[str, int] = {}
+    for rec in recs:
+        by_verdict[rec.severity] = by_verdict.get(rec.severity, 0) + 1
+    counts = ", ".join(f"{n} {verdict}" for verdict, n in sorted(by_verdict.items(), key=lambda kv: -kv[1]))
+    lines = [f"{len(recs)} in the last {EARLIER_DAYS} days: {counts}"]
+    for rec in recs[: -MAX_EARLIER_LINES - 1 : -1]:
+        when = dt_util.as_local(dt_util.utc_from_timestamp(rec.ts)).strftime("%a %H:%M")
+        said = f" (household said: {rec.feedback.replace('_', ' ')})" if rec.feedback else ""
+        lines.append(f'{when}, {rec.severity}: "{rec.headline}"{said}')
+    return lines
 
 
 def feedback_lines(memory: Memory, entity_ids: set[str]) -> list[str]:

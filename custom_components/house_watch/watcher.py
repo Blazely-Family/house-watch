@@ -7,16 +7,24 @@ node lives in the folder named after its stage:
     state change
       -> ingest/   gates drop what isn't worth watching; enrichers add facts
       -> learn/    remember it, and keep the picture of normal up to date
-      -> detect/   reasons it might matter (rare, new, unexplained, away, plate)
+      -> detect/   reasons it might matter (rare, new, unexplained, away, plate),
+                   and the dots joined in words (what changed just before, what
+                   it usually follows, how often it has happened)
       -> batch/    wait 20 s, split, prioritise, queue
-      -> judge/    ask the local LLM (or fall back)
+      -> judge/    ask the local LLM (or fall back); a timed second opinion
+                   from a thinking model for anything worth telling someone
       -> deliver/  snooze / cooldown / route / speak / push / escalate
+
+Meters picked in Configure branch off after ingest into power/: their
+readings become facts in words ("Hot water: stopped -> started"), which
+join the timeline like any other change. Raw watts never reach the model.
 
 Loops that run on timers: rules/ (always tell me), review/ (left on too
 long), health/ (self-check), personality/ (nightly phrase bank), and
-learn/bootstrap.py (history, once). household/ handles what people tell
-House Watch (acknowledge, feedback, snooze, guidance, undo); findings/
-closes and looks up findings.
+learn/bootstrap.py and learn/bootstrap_power.py (history, once). household/
+handles what people tell House Watch (acknowledge, feedback, snooze,
+guidance, undo); findings/ closes and looks up findings; lookup/ answers
+questions about recorded history for chat and the second opinion.
 
 The rest of the integration (entities, services, chat tools) talks to the
 public methods at the bottom of this class.
@@ -47,12 +55,14 @@ from .deliver.send import Sender
 from .deliver.talk_back import TalkBack
 from .detect import build_detectors, reasons_for
 from .detect.evidence import gather
+from .detect.join_dots import joined_dots, seen_before_line
+from .detect.just_before import READING_WINDOW, changed_just_before
 from .detect.moment import Moment
 from .detect.new_entity import is_new_to_house
 from .detect.numeric_spike import NumericSpike
 from .detect.unknown_plate import UnknownPlate
 from .findings import lookup
-from .findings.resolve import resolve_if_rested, resolve_key
+from .findings.resolve import resolve_about, resolve_if_rested, resolve_key
 from .health.checks import Vitals, check_health
 from .health.self_alert import SelfAlert
 from .house import House, Settings
@@ -70,17 +80,25 @@ from .judge.jobs import Job, JobQueue
 from .judge.judge_events import JudgeEvents
 from .judge.judge_review import JudgeReview
 from .judge.late import is_late
+from .judge.second_opinion import SecondOpinion
 from .learn.bootstrap import Bootstrap
+from .learn.bootstrap_power import learn_power_history
 from .learn.last_motion import note_motion
 from .learn.learn_change import learn_change
-from .learn.learn_value import learn_value
+from .learn.learn_value import SPIKE, learn_spike, learn_value
+from .learn.pairs import learn_pair
 from .learn.seed_since import seed_since
 from .learn.state_since import note_since, since_ts
 from .learn.timeline import remember
+from .lookup import around as around_lookup
+from .lookup import history as history_lookup
+from .lookup.how_often import how_often
+from .lookup.which_entity import which_entity
 from .memory import Memory
-from .models import Candidate, Finding
+from .models import Candidate, Evidence, Finding
 from .personality.phrase_bank import PhraseBank
 from .personality.write_lines import write_lines
+from .power.meter_reading import MeterReadings, PowerFact
 from .review.situation_review import SituationReview
 from .rules.always_tell_me import AlwaysTellMe
 from .rules.rule import AlwaysRule
@@ -109,6 +127,7 @@ class Watcher:
 
         # Judge and vision
         self.ask = AskAI(self.house)
+        self.second_opinion = SecondOpinion(self.house, self.ask)
         self.jobs = JobQueue()
         self.snapshots = Snapshots(hass)
         self.look = Look(self.house, self.ask, self.snapshots)
@@ -118,12 +137,15 @@ class Watcher:
         self.delivery = Delivery(self.house, self.memory, self.send, notify)
         self.talk_back = TalkBack(self.house, notify)
         emit = self.delivery.emit
-        # Detect and batch
+        # Power, detect and batch
+        self.meters = MeterReadings(self.house, self.memory)
         self.detectors = build_detectors(UnknownPlate(self.house, self.memory))
         self.numeric_spike = NumericSpike(self.memory)
         self.batcher = Batcher(self.house, self.ask, self.snapshots, self.jobs, notify)
         # Judge
-        self.judge_events = JudgeEvents(self.house, self.memory, self.ask, self.look, self.talk_back, emit)
+        self.judge_events = JudgeEvents(
+            self.house, self.memory, self.ask, self.look, self.talk_back, emit, self.second_opinion, self.stand_down
+        )
         self.judge_review = JudgeReview(self.house, self.memory, self.ask, emit)
         # Loops
         self.rules = AlwaysTellMe(self.house, self.memory, self.configured_rules(), emit, self.resolve)
@@ -168,6 +190,8 @@ class Watcher:
             if not since_current:
                 # Durations not learned yet (or learned by an older, faulty pass): learn them once.
                 self._background(seed_since(self.house, self.memory), "house_watch_since")
+        # Meters picked since last time: learn how their loads have run from history.
+        self._background(learn_power_history(self.house, self.memory), "house_watch_power_history")
 
     async def async_stop(self) -> None:
         """Unsubscribe, stop timers and workers, and save."""
@@ -223,17 +247,34 @@ class Watcher:
         if change.evidence_only:
             return  # buttons and scripts are evidence for other changes, not judged themselves
 
-        # Numeric sensors take their own short path: judged by value, then learned.
+        # Meters picked in Configure take the power path: a reading becomes a fact in words, or nothing.
+        role = self.house.power_role(change.entity_id)
+        if role:
+            fact = self.meters(obs, change.new.attributes.get("unit_of_measurement"), role, change.now)
+            if fact is not None:
+                self._on_power_fact(fact)
+            return
+
+        # Other numeric sensors take their own short path: judged by value, then learned.
+        home = self.house.anyone_home
         if change.domain == "sensor":
             reason = self.numeric_spike(obs, change.now)
             learn_value(memory.baseline, obs, change.now)
             if reason:
-                self.batcher.add(Candidate(obs, [reason]))
+                before = changed_just_before(obs, memory.timeline, READING_WINDOW)
+                flagged = memory.baseline.times_seen(obs.entity_id, SPIKE)
+                seen = seen_before_line(flagged, what="an unusual reading on this sensor")
+                learn_spike(memory.baseline, obs, change.now, home)
+                self.batcher.add(
+                    Candidate(obs, [reason], Evidence(facts=joined_dots(obs, before, memory.pairs, seen=seen)))
+                )
             return
 
         # 3. Detect, part one: measure before learning, so a change never counts towards its own normal
-        home = self.house.anyone_home
         rarity = memory.baseline.rarity(obs.entity_id, obs.new, change.now, home)
+        seen = seen_before_line(
+            memory.baseline.times_seen(obs.entity_id, obs.new), memory.baseline.typical_duration(obs.entity_id, obs.new)
+        )
         novel = is_new_to_house(self.hass, memory.baseline, obs.entity_id, self.bootstrap.state == "done")
 
         # 2. Learn: update the picture of normal; check rules; close findings that have rested
@@ -245,11 +286,18 @@ class Watcher:
         if resolve_if_rested(memory.records, obs.entity_id, obs.new, self.house.state, self.escalations.cancel):
             self.notify_entities()
 
-        # 3. Detect, part two: gather evidence and run the detectors
+        # 3. Detect, part two: gather evidence, join the dots, and run the detectors
+        window = settings.tunables["evidence_window"]
+        evidence = gather(obs, memory.timeline, window)
+        before = changed_just_before(obs, memory.timeline, window)
+        evidence.facts = joined_dots(
+            obs, before, memory.pairs, already_listed=evidence.requests + evidence.presence, seen=seen
+        )
+        learn_pair(memory.pairs, obs, before)  # after the dots are joined, so this time doesn't count
         moment = Moment(
             obs=obs,
             profile=self.house.profile,
-            evidence=gather(obs, memory.timeline, settings.tunables["evidence_window"]),
+            evidence=evidence,
             rarity=rarity,
             rarity_threshold=settings.tunables["rarity_threshold"],
             novel=novel,
@@ -259,6 +307,19 @@ class Watcher:
         # 4. Batch
         if reasons:
             self.batcher.add(Candidate(obs, reasons, evidence))
+
+    def _on_power_fact(self, fact: PowerFact) -> None:
+        """A meter said something in words: remember it like any other change; judge it if it has a reason."""
+        memory, obs = self.memory, fact.obs
+        _LOGGER.debug("House Watch power fact: %s", obs.short())
+        remember(memory.timeline, obs)
+        before = changed_just_before(obs, memory.timeline, fact.look_back or self.settings.tunables["evidence_window"])
+        dots = joined_dots(obs, before, memory.pairs)
+        learn_pair(memory.pairs, obs, before)
+        if fact.closes and resolve_about(memory.records, obs.entity_id, self.escalations.cancel):
+            self.notify_entities()
+        if fact.reason:
+            self.batcher.add(Candidate(obs, [fact.reason], Evidence(facts=fact.facts + dots)))
 
     # ------------------------------------------------------------------
     # 5. Judge: the workers run one job at a time
@@ -395,6 +456,11 @@ class Watcher:
         self.delivery.cooldown.clear(key)
         self.notify_entities()
 
+    def stand_down(self, finding: Finding) -> None:
+        """The second opinion disagreed with an alert already raised: close it and stop it escalating."""
+        resolve_key(self.memory.records, finding.dedupe_key, self.escalations.cancel)
+        self._changed()
+
     # ------------------------------------------------------------------
     # Views for entities, services and chat
     # ------------------------------------------------------------------
@@ -491,3 +557,25 @@ class Watcher:
                 continue
             out.append({"ts": obs.ts, "entity_id": obs.entity_id, "what": obs.short()})
         return out
+
+    # ------------------------------------------------------------------
+    # Lookups for chat and the second opinion (read-only)
+    # ------------------------------------------------------------------
+
+    async def lookup_history(self, entity: str, hours: float) -> dict[str, Any]:
+        """What one sensor or device did over the last hours, from recorded history."""
+        found = which_entity(self.house, entity)
+        if isinstance(found, dict):
+            return found
+        return await history_lookup.fetch(self.house, found, hours)
+
+    async def lookup_around(self, when: float, minutes: float) -> dict[str, Any]:
+        """What else changed in the house around a moment."""
+        return await around_lookup.fetch(self.house, self.memory, when, minutes)
+
+    def lookup_how_often(self, entity: str) -> dict[str, Any]:
+        """How often a thing happens and how long it lasts, from what House Watch has learned."""
+        found = which_entity(self.house, entity)
+        if isinstance(found, dict):
+            return found
+        return how_often(self.memory.baseline, self.memory.records, found)

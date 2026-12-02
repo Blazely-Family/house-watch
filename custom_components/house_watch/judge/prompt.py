@@ -1,7 +1,8 @@
 """Judge node: build the instructions for one judgement. No Home Assistant imports.
 
 In:  the task, persona, house notes, context right now, the items to judge,
-     recent activity, past feedback, standing guidance, camera descriptions.
+     recent activity, earlier findings about the same things, past feedback,
+     standing guidance, camera descriptions.
 Out: the instructions text, and the fixed answer structure (structure()).
 
 The model never sees the raw event stream. It gets a short, structured brief
@@ -28,6 +29,15 @@ as heating or cooling running with an opening open nearby. Ignore routine
 activity, things that are normal for this time of day, and anything the
 house notes or past feedback say is normal. A vehicle with vehicle_of set
 is one the owners know; call it by that name, not "unfamiliar".
+
+The evidence on each item was worked out from the house's own history, so
+trust it. "Changed elsewhere just before" is often the cause: an appliance
+starting explains a jump at the meter. Lines like "Hot water: stopped ->
+started" are appliances read from their own meters. Something that usually
+follows what it followed this time, or that has happened many times before
+and was ignored each time, is routine. Something that normally has a cause
+and has none this time, or has never been seen before, deserves a closer
+look.
 
 Verdicts: ignore (not worth recording), log (record quietly), advise (show
 on the household's advisory list), alert (speak it now). Use alert only
@@ -89,6 +99,7 @@ def build_instructions(
     feedback: list[str],
     guidance: list[str] | None = None,
     seen: list[str] | None = None,
+    earlier: list[str] | None = None,
 ) -> str:
     """Assemble the instructions for one triage or review call."""
     ctx = [f"{k}: {v}" for k, v in context.items()]
@@ -101,6 +112,7 @@ def build_instructions(
         _section(task, items),
         _section("What the cameras show right now (descriptions from a vision model)", seen or []),
         _section("Recent activity (last 30 minutes, oldest first)", recent),
+        _section("Your earlier findings about the same things", earlier or []),
         _section("Past feedback from the household on similar findings", feedback),
     ]
     return "\n".join(p for p in parts if p)
