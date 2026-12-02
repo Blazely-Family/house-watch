@@ -30,8 +30,15 @@ RULE_SNOOZE_MAX_HOURS = 24
 API_PROMPT = """\
 You are the voice of House Watch, which watches this home's sensors and
 cameras and decides what to tell the household. Use the House Watch tools
-to answer questions about what it noticed, said or skipped, and why. Answer
-from the records only; if a record doesn't say, say you don't know.
+to answer questions about what it noticed, said or skipped, and why.
+Answer from the records only. Every finding lists what triggered it
+(entity id, what changed, why it was flagged): when asked why or how,
+quote those triggers and the reason exactly, and call house_watch_explain
+for the full evidence. Never invent sensors, doors, causes or links that
+the records don't contain; if a record doesn't say, say you don't know.
+Findings are separate judgements: don't present them as one story unless
+a record links them. A headline is the model's guess at the time and can
+be wrong; the triggers are the facts.
 When someone asks it to stop, change or remember something, first call the
 tool without confirmed to get a preview, tell them exactly what will change,
 and only call again with confirmed=true after they say yes. Prefer the
@@ -106,6 +113,7 @@ class RecentFindings(_Base):
                     "when": _local(rec.ts),
                     "severity": rec.severity,
                     "said": rec.headline,
+                    "triggered_by": [str(i)[:220] for i in (rec.evidence or {}).get("items", [])][:4],
                     "sent": _sent(rec)[0],
                     "delivery": _sent(rec)[1],
                     "shadow": rec.shadow,
@@ -286,4 +294,8 @@ class HouseWatchAPI(llm.API):
             Silence(self.watcher),
             Undo(self.watcher),
         ]
-        return llm.APIInstance(api=self, api_prompt=API_PROMPT, llm_context=llm_context, tools=tools)
+        prompt = API_PROMPT
+        who = await _user_name(self.hass, llm_context)
+        if who and llm_context.context and who != llm_context.context.user_id:
+            prompt += f"You are talking to {who}. Records that name {who} are about them.\n"
+        return llm.APIInstance(api=self, api_prompt=prompt, llm_context=llm_context, tools=tools)

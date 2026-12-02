@@ -469,3 +469,33 @@ async def test_tiny_changes_on_steady_sensors_are_not_flagged(hass: HomeAssistan
     assert w._pending
     assert all(i["entity_id"] != "sensor.ams_humidity" for i in w.recent_activity(5))
     assert any(i["entity_id"] == "sensor.ams_humidity" for i in w.recent_activity(5, readings=True))
+
+
+async def test_chat_knows_who_it_is_talking_to_and_what_triggered_findings(
+    hass: HomeAssistant, hass_admin_user
+) -> None:
+    from custom_components.house_watch.models import Finding
+
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    w.records.append(
+        Finding(
+            id="h1",
+            ts=time.time(),
+            source="triage",
+            severity="advise",
+            headline="Someone left a door open?",
+            reason="r",
+            dedupe_key="k",
+            profile="home",
+            evidence={"items": ["sensor.ams_humidity — AMS Humidity: 39 -> 38. Flagged because: odd value."]},
+            shadow=True,
+        )
+    )
+    ctx = llm.LLMContext(
+        platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
+    )
+    api = await llm.async_get_api(hass, DOMAIN, ctx)
+    assert f"You are talking to {hass_admin_user.name}." in api.api_prompt
+    recent = await _call(api, llm.ToolInput("house_watch_recent", {}))
+    assert "sensor.ams_humidity" in recent["findings"][-1]["triggered_by"][0]
