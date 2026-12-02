@@ -106,6 +106,8 @@ HEALTH_GRACE = 3  # minutes a problem must last before it is announced
 MAX_GUIDANCE = 50
 MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
+ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
+NOVEL_SECONDS = 7 * 24 * 3600  # an entity created more recently than this is new to the house
 
 
 @dataclass(slots=True)
@@ -175,6 +177,9 @@ class Watcher:
         # Guidance from the household, and an undo log of chat changes
         self.guidance: list[dict[str, Any]] = []
         self.changes: list[dict[str, Any]] = []
+        # When each entity really entered its current state; HA's own
+        # last_changed resets on every restart.
+        self.since: dict[str, list[Any]] = {}  # entity_id -> [state, ts]
         # Self-monitoring
         self._health_bad_since: float | None = None
         self._health_announced: str = "ok"
@@ -209,6 +214,7 @@ class Watcher:
         self._fired = {k: list(v) for k, v in data.get("fired", {}).items()}
         self.guidance = list(data.get("guidance", []))
         self.changes = list(data.get("changes", []))
+        self.since = {k: list(v) for k, v in data.get("since", {}).items()}
         self._rules = self.rules
         self._rule_entities = {e for r in self._rules for e in r.entities}
 
@@ -232,6 +238,11 @@ class Watcher:
             )
         else:
             self.bootstrap_state = "done"
+            if "since" not in data:
+                # Installed before durations were kept: learn them once.
+                self._tasks.append(
+                    self.entry.async_create_background_task(self.hass, self._seed_since(), "house_watch_since")
+                )
 
     async def async_stop(self) -> None:
         """Unsubscribe, stop tasks and save."""
@@ -257,6 +268,7 @@ class Watcher:
             "fired": self._fired,
             "guidance": self.guidance,
             "changes": self.changes[-MAX_CHANGES:],
+            "since": self.since,
         }
 
     def _save_later(self) -> None:
@@ -387,6 +399,12 @@ class Watcher:
 
         now_dt = dt_util.now()
         ts = now_dt.timestamp()
+        if domain != "event":
+            self._note_since(entity_id, new.state, ts)
+        if domain not in ("event", "sensor") and (old is None or old.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)):
+            # Coming back after a restart or an outage isn't something happening.
+            self._check_rules_for(entity_id, new)
+            return
         self.last_event_ts = ts
         attrs: dict[str, Any] = {}
         value = new.state
@@ -430,10 +448,10 @@ class Watcher:
             return
 
         rarity = self.baseline.rarity(entity_id, value, now_dt, home)
-        novel = self.baseline.is_novel_entity(entity_id) and self.bootstrap_state == "done"
+        novel = self._is_novel(entity_id)
         self.baseline.add_transition(entity_id, value, now_dt, home)
         if old is not None and domain != "event" and old.state not in RESTING_STATES:
-            self.baseline.add_duration(entity_id, old.state, ts - old.last_changed.timestamp())
+            self.baseline.add_duration(entity_id, old.state, ts - self._since_ts(old))
 
         self._check_rules_for(entity_id, new)
         self._resolve_if_rested(entity_id, value)
@@ -512,7 +530,7 @@ class Watcher:
     def _evaluate_rule(self, rule: AlwaysRule, entity_id: str, state: State) -> None:
         key = (rule.rule_id, entity_id)
         now = time.time()
-        since = state.last_changed.timestamp()
+        since = self._since_ts(state)
         if not rule.matches(state=state.state, state_since=since, now=now, dark=self.dark, profile=self.profile):
             if state.state not in rule.states and key in self._rule_fired:
                 self._rule_fired.pop(key, None)
@@ -632,6 +650,42 @@ class Watcher:
         self._last_review_sig = sig
         self._queue.put_nowait(_Job(priority=4, created=time.time(), kind="review", lines=lines, entity_ids=ids))
 
+    def _note_since(self, entity_id: str, state: str, ts: float) -> None:
+        """Remember when an entity entered a state, ignoring outages and restarts."""
+        if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return
+        cur = self.since.get(entity_id)
+        if cur is None or (cur[0] != state and ts >= cur[1]):
+            self.since[entity_id] = [state, ts]
+
+    def _since_ts(self, state: State) -> float:
+        """When this entity really entered its current state."""
+        changed = state.last_changed.timestamp()
+        cur = self.since.get(state.entity_id)
+        if cur is not None and cur[0] == state.state:
+            return min(cur[1], changed)
+        return changed
+
+    def _is_novel(self, entity_id: str) -> bool:
+        """New to the house: created recently and never seen changing."""
+        if self.bootstrap_state != "done" or not self.baseline.is_novel_entity(entity_id):
+            return False
+        entry = er.async_get(self.hass).async_get(entity_id)
+        created = getattr(entry, "created_at", None)
+        if not isinstance(created, datetime):
+            return False
+        return (dt_util.utcnow() - created).total_seconds() < NOVEL_SECONDS
+
+    def recent_activity(self, minutes: float) -> list[dict[str, Any]]:
+        """What changed recently, newest first."""
+        cutoff = time.time() - minutes * 60
+        out = []
+        for obs in reversed(self.timeline):
+            if obs.ts < cutoff:
+                break
+            out.append({"ts": obs.ts, "entity_id": obs.entity_id, "what": obs.short()})
+        return out
+
     def _long_running(self) -> tuple[list[str], list[str]]:
         """Things in an active state for longer than usual."""
         now = time.time()
@@ -648,7 +702,9 @@ class Watcher:
                 continue
             if st.domain == "binary_sensor" and info.device_class in ("motion", "occupancy", "presence", None):
                 continue
-            elapsed = now - st.last_changed.timestamp()
+            elapsed = now - self._since_ts(st)
+            if elapsed >= ALWAYS_ON_SECONDS and not self.baseline.durations.get(st.entity_id, {}).get(st.state):
+                continue  # never seen it leave this state: that's just how it is
             typical = self.baseline.typical_duration(st.entity_id, st.state)
             limit = max(floor, typical * 1.5) if typical else floor
             if elapsed < limit:
@@ -1492,17 +1548,7 @@ class Watcher:
         self.bootstrap_state = "running"
         self.notify_entities()
         end = dt_util.utcnow()
-        persons = self.options.get(CONF_PERSONS) or [s.entity_id for s in self.hass.states.async_all("person")]
-        wanted = list(persons)
-        for st in self.hass.states.async_all():
-            if st.domain not in WATCHED_DOMAINS or st.domain == "event":
-                continue
-            info = self._info(st.entity_id, st)
-            if info.excluded:
-                continue
-            if st.domain == "sensor" and info.device_class not in NUMERIC_DEVICE_CLASSES:
-                continue
-            wanted.append(st.entity_id)
+        persons, wanted = self._history_entities()
         try:
             for day in range(BASELINE_DAYS, 0, -1):
                 start = end - timedelta(days=day)
@@ -1530,13 +1576,57 @@ class Watcher:
         self._save_later()
         self.notify_entities()
 
+    def _history_entities(self) -> tuple[list[str], list[str]]:
+        persons = self.options.get(CONF_PERSONS) or [s.entity_id for s in self.hass.states.async_all("person")]
+        wanted = list(persons)
+        for st in self.hass.states.async_all():
+            if st.domain not in WATCHED_DOMAINS or st.domain == "event":
+                continue
+            info = self._info(st.entity_id, st)
+            if info.excluded:
+                continue
+            if st.domain == "sensor" and info.device_class not in NUMERIC_DEVICE_CLASSES:
+                continue
+            wanted.append(st.entity_id)
+        return persons, wanted
+
+    async def _seed_since(self) -> None:
+        """Learn when each entity entered its current state, from the recorder."""
+        try:
+            from homeassistant.components.recorder import get_instance, history
+        except ImportError:
+            return
+        _persons, wanted = self._history_entities()
+        wanted = [e for e in wanted if not e.startswith("sensor.")]
+        end = dt_util.utcnow()
+        try:
+            for day in range(BASELINE_DAYS, 0, -1):
+                start = end - timedelta(days=day)
+                stop = start + timedelta(days=1)
+                states = await get_instance(self.hass).async_add_executor_job(
+                    lambda s=start, e=stop: history.get_significant_states(
+                        self.hass,
+                        s,
+                        e,
+                        entity_ids=wanted,
+                        include_start_time_state=True,
+                        significant_changes_only=False,
+                        minimal_response=True,
+                        no_attributes=True,
+                    )
+                )
+                for entity_id, items in states.items():
+                    for raw in items:
+                        ts, state = _history_point(raw)
+                        self._note_since(entity_id, state, ts)
+                await asyncio.sleep(0)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("House Watch couldn't learn state durations from history")
+            return
+        self._save_later()
+
     def _learn_history(self, states: dict[str, list[Any]], persons: list[str]) -> None:
-        def val(s: Any) -> tuple[float, str]:
-            if isinstance(s, State):
-                return s.last_changed.timestamp(), s.state
-            ts = s.get("last_changed")
-            ts = ts.timestamp() if isinstance(ts, datetime) else dt_util.parse_datetime(str(ts)).timestamp()
-            return ts, str(s.get("state"))
+        val = _history_point
 
         presence: dict[str, tuple[list[float], list[str]]] = {}
         for p in persons:
@@ -1567,6 +1657,8 @@ class Watcher:
                 if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                     prev = None
                     continue
+                if domain != "sensor":
+                    self._note_since(entity_id, state, ts)
                 dt = dt_util.as_local(dt_util.utc_from_timestamp(ts))
                 if domain == "sensor":
                     if info.device_class in NUMERIC_DEVICE_CLASSES:
@@ -1595,3 +1687,12 @@ class Watcher:
     def is_opening_class(device_class: str | None) -> bool:
         """True for door/window/gate device classes."""
         return device_class in OPENING_DEVICE_CLASSES
+
+
+def _history_point(s: Any) -> tuple[float, str]:
+    """(timestamp, state) from a recorder row or State."""
+    if isinstance(s, State):
+        return s.last_changed.timestamp(), s.state
+    ts = s.get("last_changed")
+    ts = ts.timestamp() if isinstance(ts, datetime) else dt_util.parse_datetime(str(ts)).timestamp()
+    return ts, str(s.get("state"))

@@ -36,6 +36,9 @@ When someone asks it to stop, change or remember something, first call the
 tool without confirmed to get a preview, tell them exactly what will change,
 and only call again with confirmed=true after they say yes. Prefer the
 narrowest change that does what they asked. You cannot control devices.
+A finding with sent=false was only recorded (shadow mode, or not worth
+telling anyone): never say it was sent, notified or announced. For "what
+changed" or "what's happening", use the recent activity tool.
 """
 
 
@@ -51,9 +54,23 @@ async def _can_change(hass: HomeAssistant, llm_context: llm.LLMContext) -> bool:
     return bool(user and user.is_active and user.is_admin)
 
 
-def _user_name(llm_context: llm.LLMContext) -> str | None:
+async def _user_name(hass: HomeAssistant, llm_context: llm.LLMContext) -> str | None:
     ctx = llm_context.context
-    return ctx.user_id if ctx else None
+    if ctx is None or not ctx.user_id:
+        return None
+    user = await hass.auth.async_get_user(ctx.user_id)
+    return user.name if user and user.name else ctx.user_id
+
+
+def _sent(rec: Any) -> tuple[bool, str]:
+    """Whether a finding reached anyone, in plain words."""
+    d = rec.delivery or {}
+    sent = bool(d.get("panels") or d.get("phones") or d.get("advisory"))
+    if sent:
+        return True, d.get("reason") or "sent"
+    if rec.shadow:
+        return False, "recorded only (shadow mode), not sent to anyone"
+    return False, "recorded only, not sent to anyone"
 
 
 class _Base(llm.Tool):
@@ -89,7 +106,8 @@ class RecentFindings(_Base):
                     "when": _local(rec.ts),
                     "severity": rec.severity,
                     "said": rec.headline,
-                    "delivered": rec.delivery.get("reason"),
+                    "sent": _sent(rec)[0],
+                    "delivery": _sent(rec)[1],
                     "shadow": rec.shadow,
                     "feedback": rec.feedback,
                 }
@@ -113,6 +131,7 @@ class ExplainFinding(_Base):
         data["when"] = _local(rec.ts)
         data.pop("ts", None)
         data["silenced"] = self.watcher.is_suppressed(rec.dedupe_key)
+        data["sent"], data["delivery_summary"] = _sent(rec)
         return data
 
 
@@ -134,6 +153,21 @@ class Status(_Base):
         }
 
 
+class RecentActivity(_Base):
+    name = "house_watch_activity"
+    description = (
+        "List what changed state in the house recently (doors, locks, lights, motion, devices), "
+        "newest first, whether or not House Watch thought it mattered. Covers the last 2 hours at most."
+    )
+    parameters = vol.Schema(
+        {vol.Optional("minutes", default=30): vol.All(vol.Coerce(float), vol.Range(min=1, max=120))}
+    )
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        items = self.watcher.recent_activity(tool_input.tool_args.get("minutes", 30))
+        return {"changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in items[:40]]}
+
+
 class AddGuidance(_Base):
     name = "house_watch_add_guidance"
     description = (
@@ -151,7 +185,7 @@ class AddGuidance(_Base):
             return {"error": "Only a Home Assistant administrator can change House Watch."}
         if not tool_input.tool_args.get("confirmed"):
             return {"needs_confirmation": True, "will_remember": text}
-        item = self.watcher.add_guidance(text, by=_user_name(llm_context))
+        item = self.watcher.add_guidance(text, by=await _user_name(hass, llm_context))
         return {"done": True, "guidance": item}
 
 
@@ -169,7 +203,7 @@ class RemoveGuidance(_Base):
             return {"error": "Only a Home Assistant administrator can change House Watch."}
         if not tool_input.tool_args.get("confirmed"):
             return {"needs_confirmation": True, "will_forget": item["text"]}
-        self.watcher.remove_guidance(gid, by=_user_name(llm_context))
+        self.watcher.remove_guidance(gid, by=await _user_name(hass, llm_context))
         return {"done": True}
 
 
@@ -209,7 +243,7 @@ class Silence(_Base):
             preview["note"] = note
         if not tool_input.tool_args.get("confirmed"):
             return {"needs_confirmation": True, **preview}
-        self.watcher.snooze(rec.dedupe_key, hours, by=_user_name(llm_context))
+        self.watcher.snooze(rec.dedupe_key, hours, by=await _user_name(hass, llm_context))
         return {"done": True, **preview}
 
 
@@ -241,6 +275,7 @@ class HouseWatchAPI(llm.API):
             RecentFindings(self.watcher),
             ExplainFinding(self.watcher),
             Status(self.watcher),
+            RecentActivity(self.watcher),
             AddGuidance(self.watcher),
             RemoveGuidance(self.watcher),
             Silence(self.watcher),

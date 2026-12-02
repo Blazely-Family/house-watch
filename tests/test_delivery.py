@@ -1,5 +1,6 @@
 """Integration tests: routing, escalation, vision, personality, guidance and self-checks."""
 
+import time
 from datetime import timedelta
 from types import MappingProxyType
 from unittest.mock import patch
@@ -276,3 +277,61 @@ async def test_options_guidance_step(hass: HomeAssistant) -> None:
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"guidance": "One\nTwo\n"})
     assert result["type"] == "create_entry"
     assert [g["text"] for g in entry.runtime_data.guidance] == ["One", "Two"]
+
+
+async def test_durations_survive_restarts_and_always_on_is_skipped(hass: HomeAssistant) -> None:
+    hass.states.async_set("switch.fridge", "on")
+    hass.states.async_set("binary_sensor.shed_door", "on", {"device_class": "door"})
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    now = time.time()
+    # The fridge has been on for a month and never seen off; the door was opened 3 h ago.
+    w.since["switch.fridge"] = ["on", now - 30 * 86400]
+    w.since["binary_sensor.shed_door"] = ["on", now - 3 * 3600]
+    lines, ids = w._long_running()
+    assert "switch.fridge" not in ids
+    assert "binary_sensor.shed_door" in ids
+    assert "for 180 min" in lines[ids.index("binary_sensor.shed_door")]
+    # Coming back from unavailable is not a new transition, and keeps the real start.
+    counts_before = dict(w.baseline.counts.get("binary_sensor.shed_door", {}))
+    hass.states.async_set("binary_sensor.shed_door", "unavailable", {"device_class": "door"})
+    hass.states.async_set("binary_sensor.shed_door", "on", {"device_class": "door"})
+    await hass.async_block_till_done()
+    assert w.since["binary_sensor.shed_door"][1] == pytest.approx(now - 3 * 3600)
+    assert dict(w.baseline.counts.get("binary_sensor.shed_door", {})) == counts_before
+
+
+async def test_chat_says_shadow_findings_were_not_sent_and_names_people(hass: HomeAssistant, hass_admin_user) -> None:
+    hass.states.async_set("binary_sensor.test_door", "off", {"device_class": "door"})
+    entry = await _setup(hass, subentries=[_rule("binary_sensor.test_door", severity="advise")])
+    w = entry.runtime_data
+    hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door"})
+    await hass.async_block_till_done()
+    ctx = llm.LLMContext(
+        platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
+    )
+    api = await llm.async_get_api(hass, DOMAIN, ctx)
+    from custom_components.house_watch.models import Finding
+
+    w.records.append(
+        Finding(
+            id="abc",
+            ts=time.time(),
+            source="triage",
+            severity="advise",
+            headline="Someone at the porch",
+            reason="r",
+            dedupe_key="porch",
+            profile="home",
+            delivery={"panels": False, "phones": False, "advisory": False, "reason": "shadow mode"},
+            shadow=True,
+        )
+    )
+    recent = await _call(api, llm.ToolInput("house_watch_recent", {}))
+    sent = {f["id"]: f for f in recent["findings"]}
+    assert sent["abc"]["sent"] is False and "not sent" in sent["abc"]["delivery"]
+    assert any(f["sent"] for f in recent["findings"] if f["id"] != "abc")  # rules deliver even in shadow
+    activity = await _call(api, llm.ToolInput("house_watch_activity", {}))
+    assert any("binary_sensor" not in c["what"] and "on" in c["what"] for c in activity["changes"])
+    await _call(api, llm.ToolInput("house_watch_add_guidance", {"text": "Shed door is fine", "confirmed": True}))
+    assert w.guidance[0]["by"] == hass_admin_user.name
