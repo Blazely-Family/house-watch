@@ -436,6 +436,7 @@ class Watcher:
                 obs.attrs["by"] = who
         if is_presence(obs) and obs.area_id:
             self.last_motion[obs.area_id] = ts
+        _LOGGER.debug("House Watch saw %s: %s", entity_id, obs.short())
         self.timeline.append(obs)
         while self.timeline and self.timeline[0].ts < ts - TIMELINE_SECONDS:
             self.timeline.popleft()
