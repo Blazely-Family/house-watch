@@ -326,6 +326,36 @@ async def test_a_name_that_fits_the_relay_looks_up_the_picked_meter_beside_it(ha
     assert "did_you_mean" in which_entity(w.house, "water")  # two devices: still asks which
 
 
+async def test_the_meter_can_sit_on_a_sub_device_of_the_relay(hass: HomeAssistant) -> None:
+    entry = await _setup(hass, {"load_sensors": ["sensor.water_heater_ch1_power", "sensor.bench_plug_power"]})
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    relay = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={("test", "heater")})
+    hub = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={("test", "hub")})
+    for object_id, parent in (
+        ("water_heater_ch1_power", relay),
+        ("water_heater_ch2_power", relay),
+        ("bench_plug_power", hub),
+    ):
+        under = devices.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={("test", object_id)},
+            via_device=next(iter(parent.identifiers)),
+        )
+        entities.async_get_or_create("sensor", "test", object_id, suggested_object_id=object_id, device_id=under.id)
+    entities.async_get_or_create("switch", "test", "relay", suggested_object_id="water_heater", device_id=relay.id)
+    entities.async_get_or_create("switch", "test", "hub", suggested_object_id="hub", device_id=hub.id)
+    hass.states.async_set("switch.water_heater", "on", {"friendly_name": "Water heater"})
+    hass.states.async_set("switch.hub", "on", {"friendly_name": "Hub"})
+    hass.states.async_set("sensor.water_heater_ch1_power", "0", POWER | {"friendly_name": "Water heater CH1 power"})
+    hass.states.async_set("sensor.water_heater_ch2_power", "0", POWER | {"friendly_name": "Water heater CH2 power"})
+    hass.states.async_set("sensor.bench_plug_power", "0", POWER | {"friendly_name": "Bench plug power"})
+    w = entry.runtime_data
+    # The relay's name finds the one picked meter under it (the other channel isn't picked).
+    assert which_entity(w.house, "Water heater") == "sensor.water_heater_ch1_power"
+    # A hub is not an appliance: a picked meter that hangs off it under another name isn't what "Hub" means.
+    assert which_entity(w.house, "Hub") == "switch.hub"
+
+
 async def test_meters_and_second_opinion_can_be_picked_in_configure(hass: HomeAssistant) -> None:
     hass.states.async_set("sensor.hot_water_power", "0", POWER)
     hass.states.async_set("sensor.mains_voltage", "240", VOLTS)

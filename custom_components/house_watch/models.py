@@ -23,6 +23,7 @@ class EntityInfo:
     area_id: str | None
     area_name: str | None
     device_id: str | None
+    parent_device_id: str | None = None  # the device this one hangs off (a meter channel under its relay)
 
 
 @dataclass(slots=True)
