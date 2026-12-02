@@ -20,6 +20,9 @@ CONF_NOTIFY_SERVICES: Final = "notify_services"
 CONF_HOUSE_NOTES: Final = "house_notes"
 CONF_PERSONA: Final = "persona"
 CONF_KNOWN_PLATES: Final = "known_plates"
+CONF_QUIET_AREAS: Final = "quiet_areas"
+CONF_CAMERAS: Final = "cameras"
+CONF_TALKBACK_MESSAGE: Final = "talkback_message"
 
 DEFAULT_IGNORE_LABEL: Final = "house_watch_ignore"
 DEFAULT_PERSONA: Final = (
@@ -64,6 +67,7 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "speak_budget": (3, 0, 50, 1, None),
     "stale_after": (15, 5, 120, 5, "s"),
     "long_running_minutes": (10, 1, 240, 1, "min"),
+    "escalate_after": (3, 1, 30, 1, "min"),
 }
 
 # Switches: key -> default
@@ -72,6 +76,8 @@ SWITCHES: Final[dict[str, bool]] = {
     "shadow_mode": True,
     "llm_triage": True,
     "situation_review": True,
+    "vision": True,
+    "talk_back": False,
 }
 
 # Storage

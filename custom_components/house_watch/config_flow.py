@@ -20,6 +20,7 @@ from .const import (
     CONF_AI_TASK_ENTITY,
     CONF_ALARM_PANEL,
     CONF_ANNOUNCE_SCRIPT,
+    CONF_CAMERAS,
     CONF_DARK_ENTITY,
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
@@ -27,7 +28,9 @@ from .const import (
     CONF_NOTIFY_SERVICES,
     CONF_PERSONA,
     CONF_PERSONS,
+    CONF_QUIET_AREAS,
     CONF_SPEAKERS,
+    CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
@@ -86,6 +89,9 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
             vol.Optional(CONF_SPEAKERS, description=opt(CONF_SPEAKERS)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="media_player", multiple=True)
             ),
+            vol.Optional(CONF_QUIET_AREAS, description=opt(CONF_QUIET_AREAS)): selector.AreaSelector(
+                selector.AreaSelectorConfig(multiple=True)
+            ),
             vol.Optional(CONF_NOTIFY_SERVICES, description=opt(CONF_NOTIFY_SERVICES)): selector.SelectSelector(
                 selector.SelectSelectorConfig(options=_notify_services(hass), multiple=True, custom_value=True)
             ),
@@ -101,6 +107,10 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
             vol.Optional(CONF_KNOWN_PLATES, description=opt(CONF_KNOWN_PLATES)): selector.TextSelector(
                 selector.TextSelectorConfig(multiline=True)
             ),
+            vol.Optional(CONF_CAMERAS, description=opt(CONF_CAMERAS)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="camera", multiple=True)
+            ),
+            vol.Optional(CONF_TALKBACK_MESSAGE, description=opt(CONF_TALKBACK_MESSAGE)): selector.TextSelector(),
         }
     )
 
@@ -130,14 +140,42 @@ class HouseWatchConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HouseWatchOptionsFlow(OptionsFlow):
-    """Change the main settings."""
+    """Change the main settings, or the household's standing guidance."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose what to change."""
+        return self.async_show_menu(step_id="init", menu_options=["settings", "guidance"])
+
+    async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the settings form."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         return self.async_show_form(
-            step_id="init", data_schema=_settings_schema(self.hass, dict(self.config_entry.options))
+            step_id="settings", data_schema=_settings_schema(self.hass, dict(self.config_entry.options))
+        )
+
+    async def async_step_guidance(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Edit standing guidance, one instruction per line.
+
+        Guidance lives in House Watch's own storage (it also changes by chat),
+        so saving here leaves the options untouched and needs no reload.
+        """
+        watcher = getattr(self.config_entry, "runtime_data", None)
+        if watcher is None:
+            return self.async_abort(reason="not_loaded")
+        if user_input is not None:
+            watcher.set_guidance(str(user_input.get("guidance", "")).splitlines())
+            return self.async_create_entry(data=dict(self.config_entry.options))
+        current = "\n".join(g["text"] for g in watcher.guidance)
+        return self.async_show_form(
+            step_id="guidance",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("guidance", description={"suggested_value": current}): selector.TextSelector(
+                        selector.TextSelectorConfig(multiline=True)
+                    )
+                }
+            ),
         )
 
 

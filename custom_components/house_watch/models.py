@@ -81,6 +81,7 @@ class Finding:
     shadow: bool = False
     feedback: str | None = None
     resolved: bool = False
+    acked: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Return a plain dict."""

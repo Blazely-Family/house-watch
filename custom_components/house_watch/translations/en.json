@@ -16,21 +16,27 @@
           "ignore_label": "Ignore label",
           "persona": "Personality",
           "house_notes": "House notes",
-          "known_plates": "Known number plates"
+          "known_plates": "Known number plates",
+          "quiet_areas": "Quiet areas",
+          "cameras": "Cameras House Watch may look through",
+          "talkback_message": "Talk-back line"
         },
         "data_description": {
           "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
-          "announce_script": "Optional script with a 'message' field that speaks on your panels. Used instead of the TTS settings below.",
+          "announce_script": "Optional script with a 'message' field that speaks on your panels. House Watch also passes a 'speakers' list when it wants specific panels; a script that ignores it announces everywhere.",
           "tts_entity": "TTS entity for announcements when no script is set.",
-          "speakers": "Media players that announce alerts when no script is set.",
-          "notify_services": "Notify services for phone pushes, such as the mobile_app notify service for each phone.",
+          "speakers": "Media players House Watch can announce on. It picks the ones near the latest motion, and widens out if nobody acknowledges an alert.",
+          "notify_services": "Notify services for phone pushes, such as the mobile_app notify service for each phone. Phones that belong to a person are told first when that person caused the event.",
           "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
           "persona": "How headlines should sound. Alerts stay factual whatever this says.",
           "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
-          "known_plates": "One per line. Stored only in Home Assistant."
+          "known_plates": "One per line. Stored only in Home Assistant.",
+          "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
+          "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
+          "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
         }
       }
     },
@@ -41,6 +47,13 @@
   "options": {
     "step": {
       "init": {
+        "title": "House Watch",
+        "menu_options": {
+          "settings": "Settings",
+          "guidance": "Standing guidance"
+        }
+      },
+      "settings": {
         "title": "House Watch settings",
         "data": {
           "ai_task_entity": "AI task (LLM)",
@@ -54,23 +67,39 @@
           "ignore_label": "Ignore label",
           "persona": "Personality",
           "house_notes": "House notes",
-          "known_plates": "Known number plates"
+          "known_plates": "Known number plates",
+          "quiet_areas": "Quiet areas",
+          "cameras": "Cameras House Watch may look through",
+          "talkback_message": "Talk-back line"
         },
         "data_description": {
           "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
-          "announce_script": "Optional script with a 'message' field that speaks on your panels. Used instead of the TTS settings below.",
+          "announce_script": "Optional script with a 'message' field that speaks on your panels. House Watch also passes a 'speakers' list when it wants specific panels; a script that ignores it announces everywhere.",
           "tts_entity": "TTS entity for announcements when no script is set.",
-          "speakers": "Media players that announce alerts when no script is set.",
-          "notify_services": "Notify services for phone pushes, such as the mobile_app notify service for each phone.",
+          "speakers": "Media players House Watch can announce on. It picks the ones near the latest motion, and widens out if nobody acknowledges an alert.",
+          "notify_services": "Notify services for phone pushes, such as the mobile_app notify service for each phone. Phones that belong to a person are told first when that person caused the event.",
           "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
           "persona": "How headlines should sound. Alerts stay factual whatever this says.",
           "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
-          "known_plates": "One per line. Stored only in Home Assistant."
+          "known_plates": "One per line. Stored only in Home Assistant.",
+          "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
+          "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
+          "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
+        }
+      },
+      "guidance": {
+        "title": "Standing guidance",
+        "description": "Things House Watch should always keep in mind, one per line. They are read before every judgement. You can also add these by chatting with House Watch in Assist.",
+        "data": {
+          "guidance": "Guidance"
         }
       }
+    },
+    "abort": {
+      "not_loaded": "House Watch isn't running, so its guidance can't be edited right now."
     }
   },
   "config_subentries": {
@@ -160,6 +189,12 @@
           "degraded": "Degraded",
           "failed": "Failed"
         }
+      },
+      "guidance": {
+        "name": "Guidance"
+      },
+      "last_seen": {
+        "name": "Last seen"
       }
     },
     "binary_sensor": {
@@ -191,6 +226,9 @@
       },
       "feedback_never": {
         "name": "Never tell me this again"
+      },
+      "acknowledge": {
+        "name": "Acknowledge latest alert"
       }
     },
     "switch": {
@@ -205,6 +243,12 @@
       },
       "situation_review": {
         "name": "Situation review"
+      },
+      "vision": {
+        "name": "Vision"
+      },
+      "talk_back": {
+        "name": "Talk back"
       }
     },
     "number": {
@@ -228,6 +272,9 @@
       },
       "long_running_minutes": {
         "name": "Long-running threshold"
+      },
+      "escalate_after": {
+        "name": "Escalate after"
       }
     },
     "select": {
@@ -238,6 +285,15 @@
           "home": "Home",
           "night": "Night",
           "away": "Away"
+        }
+      },
+      "personality": {
+        "name": "Personality",
+        "state": {
+          "off": "Off (plain)",
+          "mild": "Mild",
+          "cheeky": "Cheeky",
+          "snarky": "Snarky"
         }
       }
     }
@@ -292,6 +348,36 @@
         "dedupe_key": {
           "name": "Dedupe key",
           "description": "From the finding."
+        }
+      }
+    },
+    "acknowledge": {
+      "name": "Acknowledge",
+      "description": "Mark an alert as seen so it stops escalating.",
+      "fields": {
+        "finding_id": {
+          "name": "Finding ID",
+          "description": "Leave empty for the latest alert."
+        }
+      }
+    },
+    "add_guidance": {
+      "name": "Add guidance",
+      "description": "Give House Watch a standing instruction it reads before every judgement.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "For example: the side gate opening on weekday mornings is the school run."
+        }
+      }
+    },
+    "remove_guidance": {
+      "name": "Remove guidance",
+      "description": "Forget a standing instruction.",
+      "fields": {
+        "guidance_id": {
+          "name": "Guidance ID",
+          "description": "From the Guidance sensor's items."
         }
       }
     }

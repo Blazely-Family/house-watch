@@ -14,15 +14,46 @@ A Home Assistant integration that keeps an eye on the whole house and tells you 
 6. **Situation review.** Every few minutes, things that have been on, open or running longer than usual are handed to the model to spot problems no rule describes, such as heating running with a door open.
 7. **Always tell me.** A small set of rules you configure in the UI as a deterministic floor. They fire without the LLM.
 
-## Delivery
+## Delivery and smart routing
 
 | Severity | Where |
 | --- | --- |
-| Alert | Announcement (script or TTS to chosen speakers) when *Speak alerts* is on, plus phone push |
-| Advise | `sensor.house_watch_open_advisories` (list in attributes), plus phone push when away |
+| Alert | Spoken announcement when *Speak alerts* is on, plus phone push, with escalation if nobody acknowledges |
+| Advise | `sensor.house_watch_open_advisories` (list in attributes), plus phone push when away. Never spoken. |
 | Log | History only |
 
-When everyone is away, findings go to phones only. Alerts from the LLM spend a daily speaking budget; beyond it they become advisories. Phone notifications carry Useful, Not useful and Never-for-this buttons. *Never* suppresses that situation's dedupe key.
+- **Panels.** By day an alert is spoken on the speaker in the area with the latest motion (from the last 10 minutes), or on every speaker outside the *quiet areas* if there's no recent motion near one. At night it goes to every speaker outside the quiet areas (bedrooms, say). When everyone is away, nothing is spoken.
+- **Phones.** When the event was caused by someone House Watch can name (an access-control actor, or the Home Assistant user who pressed the button), that person's phone is told first. Otherwise, or when away, every configured phone. Phones are matched to people through each person's mobile app trackers.
+- **Acknowledge and escalate.** Alert pushes carry *Got it*, *Not useful* and *Never for this*. If nobody acknowledges within *Escalate after* (3 minutes by default), the alert widens to every speaker, quiet areas included, and every phone. Acknowledging, any feedback, a snooze or the situation clearing stops it. There's also an *Acknowledge latest alert* button and a `house_watch.acknowledge` service.
+- **Announcement script.** If you use a script, House Watch passes `message` and, when it wants specific panels, `speakers` (a list of media players). A script that ignores `speakers` simply announces everywhere.
+- LLM alerts spend a daily speaking budget; beyond it they become advisories. Shadow mode records LLM findings without delivering them.
+
+## Personality
+
+The *Personality* select (Off, Mild, Cheeky, Snarky) controls how reminders sound. Overnight, the LLM writes a small bank of lines for each always-tell-me rule, with fact slots (`{name}`, `{minutes}`, `{count}`) filled in when spoken, so the facts are always exact and nothing waits on the model at alert time. Lines are checked before they're kept: the fact slot must be there, at most 20 words, nothing a child shouldn't hear. House Watch picks a line it hasn't used recently, and switches to "it keeps happening" lines after the third time in a week.
+
+Danger stays plain: the first alert about something is always the bare facts. Personality is for advisories and repeat reminders. LLM headlines follow the *Personality* text in settings, with alerts kept factual.
+
+## Vision
+
+Pick the outdoor cameras House Watch may look through (never indoor or bedroom cameras). When a person turns up at night or while everyone is away, or a vehicle turns up at any time, it takes one snapshot from the camera on the same device (or in the same area) and asks the AI Task to describe it: people, clothing, vehicle type, colour and livery. The description goes into the judgement and the finding, so "unknown vehicle" can become "red postal van". The model is told to describe, never to identify people. Looks run first in the queue with a 12 second limit, and two jobs run at once, so a look doesn't wait behind routine judgements. The AI Task needs a vision-capable model.
+
+**Talk back** (off by default): at night or when away, for a real alert with a person in view, House Watch says one fixed line through that camera's own speaker, if it has one, at most once per visit. Only the clothing is filled in ("Hello, you in the white hoodie. You're on camera, and the household has been told you're here."). The line is configurable.
+
+## Ask why, and tell it what you want
+
+House Watch registers an LLM API called **House Watch**. Select it on a conversation agent (an Ollama agent works) and type to it in Assist:
+
+- "What did you notice overnight?" or "Why did you announce the side door?" It answers from its own records: the reasons, evidence, profile, rarity and where it sent things.
+- "The gate opening at 8 on weekdays is the school run." It offers to remember that as standing guidance, which is read before every judgement.
+- "Don't tell me about that again." It offers to silence that situation, for some hours or for good. Always-tell-me rules can only be paused for 24 hours by chat; edit the rule to change it for good.
+- "Undo that."
+
+Every change is previewed and needs a yes. Only Home Assistant administrators can change anything; everyone else can ask. The tools can't control devices. Guidance is also listed in `sensor.house_watch_guidance` and editable under *Configure → Standing guidance*, and through `house_watch.add_guidance` / `house_watch.remove_guidance`.
+
+## Self-monitoring
+
+`sensor.house_watch_health` checks the LLM, the announcement path and speakers, the queue, the worker and whether events are still arriving. If it stays degraded or failed for 3 minutes, House Watch raises an alert about itself ("House Watch needs a look: the language model isn't answering"), and clears it when it recovers. For a dead-man check from outside Home Assistant, watch that sensor or `seconds_since_last_event` from another system.
 
 ## Entities
 
@@ -30,31 +61,37 @@ One **House Watch** device holds everything:
 
 - `sensor.house_watch_profile`: Home, Night or Away (alarm panel, then presence, then darkness).
 - `select.house_watch_profile_override`: Automatic, or force a profile.
+- `select.house_watch_personality`: Off, Mild, Cheeky or Snarky.
 - `sensor.house_watch_last_finding`: latest headline, with the full explanation as attributes.
 - `sensor.house_watch_open_advisories`: count, with items in attributes.
-- `sensor.house_watch_health`: ok / degraded / failed, with each check as an attribute.
+- `sensor.house_watch_health`: ok / degraded / failed, with each check and a `problems` list as attributes.
+- `sensor.house_watch_guidance`: standing guidance, items in attributes.
+- `sensor.house_watch_last_seen`: the latest camera description, with timing.
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
-- Switches: speak alerts, shadow mode, LLM triage, situation review.
-- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, stale request limit, long-running threshold.
-- Buttons: feedback on the latest finding.
+- Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back.
+- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, stale request limit, long-running threshold, escalate after.
+- Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services
 
-- `house_watch.get_findings`: recent findings with evidence, reasons and delivery decisions. Use it to ask why something was said.
+- `house_watch.get_findings`: recent findings with evidence, reasons and delivery decisions.
+- `house_watch.acknowledge`: stop an alert escalating.
 - `house_watch.feedback`: useful, not_useful or never.
 - `house_watch.snooze` / `house_watch.unsnooze`: by dedupe key.
+- `house_watch.add_guidance` / `house_watch.remove_guidance`.
 
 ## Setup
 
 1. Install through HACS as a custom repository, restart, and add **House Watch**.
-2. Add an AI Task to your LLM integration (for Ollama: the integration's *Add AI Task* option) and pick it in House Watch's settings.
-3. Optionally set a darkness sensor, people, alarm panel, an announcement script or TTS plus speakers, and phone notify services.
+2. Add an AI Task to your LLM integration (for Ollama: the integration's *Add AI Task* option) and pick it in House Watch's settings. Use a vision-capable model if you want camera descriptions.
+3. Optionally set a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
 4. Add any *always tell me* rules from the integration page.
-5. Leave shadow mode on for a couple of weeks, review `house_watch.get_findings`, then turn shadow mode off and speaking on.
+5. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
+6. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
-House notes, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
+House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
 ## Privacy
 
-No cloud calls are made by this integration. Prompts go to the AI Task entity you choose; use a local one to keep data at home. Text from devices (names, detected plates) is passed as data, and the model's output can only produce a recorded finding.
+No cloud calls are made by this integration. Prompts and camera snapshots go to the AI Task entity you choose; use a local one to keep data at home. Phone pushes travel through your notify service, which for the mobile app means its push relay when you're away from home. Text from devices (names, detected plates) is passed as data, and the model's output can only produce a recorded finding.

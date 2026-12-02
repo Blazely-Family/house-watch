@@ -1,0 +1,278 @@
+"""Integration tests: routing, escalation, vision, personality, guidance and self-checks."""
+
+from datetime import timedelta
+from types import MappingProxyType
+from unittest.mock import patch
+
+import pytest
+from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import llm
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    async_mock_service,
+)
+
+from custom_components.house_watch.const import DOMAIN
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+
+
+async def _setup(hass: HomeAssistant, options=None, subentries=None) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="House Watch", data={}, options=options or {}, subentries_data=subentries or []
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.house_watch.watcher.Watcher._bootstrap", return_value=None):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry
+
+
+async def _call(api: llm.APIInstance, tool_input: llm.ToolInput):
+    # Same as APIInstance.async_call_tool, minus the conversation trace.
+    tool = next(t for t in api.tools if t.name == tool_input.tool_name)
+    return await tool.async_call(api.api.hass, tool_input, api.llm_context)
+
+
+def _rule(entity: str, severity: str = "alert", repeat: int = 0) -> ConfigSubentryData:
+    return ConfigSubentryData(
+        data=MappingProxyType(
+            {"entities": [entity], "states": "on", "for_minutes": 0, "severity": severity, "repeat_minutes": repeat}
+        ),
+        subentry_type="always_rule",
+        title="Door open",
+        unique_id=None,
+    )
+
+
+def _speaker(hass: HomeAssistant, name: str, area_name: str) -> str:
+    area = ar.async_get(hass).async_get_or_create(area_name)
+    ent = er.async_get(hass).async_get_or_create("media_player", "test", name, suggested_object_id=name)
+    er.async_get(hass).async_update_entity(ent.entity_id, area_id=area.id)
+    hass.states.async_set(ent.entity_id, "idle")
+    return ent.entity_id
+
+
+async def test_alert_goes_near_motion_then_escalates(hass: HomeAssistant) -> None:
+    tts = async_mock_service(hass, "tts", "speak")
+    pushes = async_mock_service(hass, "notify", "mobile_app_a")
+    kitchen = _speaker(hass, "kitchen", "Kitchen")
+    office = _speaker(hass, "office", "Office")
+    motion = er.async_get(hass).async_get_or_create("binary_sensor", "test", "m1", suggested_object_id="office_motion")
+    er.async_get(hass).async_update_entity(
+        motion.entity_id, area_id=ar.async_get(hass).async_get_area_by_name("Office").id
+    )
+    hass.states.async_set("binary_sensor.test_door", "off", {"device_class": "door"})
+    hass.states.async_set(motion.entity_id, "off", {"device_class": "motion"})
+    entry = await _setup(
+        hass,
+        options={"tts_entity": "tts.test", "speakers": [kitchen, office], "notify_services": ["notify.mobile_app_a"]},
+        subentries=[_rule("binary_sensor.test_door")],
+    )
+    w = entry.runtime_data
+    w.switches["speak"] = True
+    w.profile_override = "home"
+    hass.states.async_set(motion.entity_id, "on", {"device_class": "motion"})
+    hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door"})
+    await hass.async_block_till_done()
+    assert tts and tts[0].data["media_player_entity_id"] == [office]
+    assert len(pushes) == 1
+    rec = w.records[-1]
+    assert rec.delivery["panel_targets"] == [office]
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=4))
+    await hass.async_block_till_done()
+    assert tts[-1].data["media_player_entity_id"] == [kitchen]
+    assert rec.delivery.get("escalated")
+
+
+async def test_acknowledging_stops_escalation(hass: HomeAssistant) -> None:
+    tts = async_mock_service(hass, "tts", "speak")
+    async_mock_service(hass, "notify", "mobile_app_a")
+    kitchen = _speaker(hass, "kitchen", "Kitchen")
+    bedroom = _speaker(hass, "bedroom", "Bedroom")
+    bedroom_area = ar.async_get(hass).async_get_area_by_name("Bedroom").id
+    hass.states.async_set("binary_sensor.test_door", "off", {"device_class": "door"})
+    entry = await _setup(
+        hass,
+        options={
+            "tts_entity": "tts.test",
+            "speakers": [kitchen, bedroom],
+            "quiet_areas": [bedroom_area],
+            "notify_services": ["notify.mobile_app_a"],
+        },
+        subentries=[_rule("binary_sensor.test_door")],
+    )
+    w = entry.runtime_data
+    w.switches["speak"] = True
+    w.profile_override = "night"
+    hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door"})
+    await hass.async_block_till_done()
+    assert tts[0].data["media_player_entity_id"] == [kitchen]  # bedroom stays quiet
+    rec = w.records[-1]
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"HOUSE_WATCH|ack|{rec.id}"})
+    await hass.async_block_till_done()
+    assert rec.acked
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=4))
+    await hass.async_block_till_done()
+    assert len(tts) == 1
+
+
+async def test_vision_feeds_triage_and_talks_back(hass: HomeAssistant) -> None:
+    tts = async_mock_service(hass, "tts", "speak")
+    asks: list[ServiceCall] = []
+
+    async def fake_generate(call: ServiceCall):
+        asks.append(call)
+        if call.data.get("attachments"):
+            return {
+                "data": {"description": "A person in a white hoodie by the gate.", "people": 1, "look": "white hoodie"}
+            }
+        return {
+            "data": {
+                "verdict": "alert",
+                "headline": "Person at the gate at night.",
+                "reason": "Nobody expected.",
+                "entity_ids": [],
+                "dedupe_key": "gate-person",
+            }
+        }
+
+    hass.services.async_register("ai_task", "generate_data", fake_generate, supports_response=SupportsResponse.ONLY)
+    hass.states.async_set("ai_task.test", "ok")
+    reg = er.async_get(hass)
+    from homeassistant.helpers import device_registry as dr
+
+    cfg = MockConfigEntry(domain="test")
+    cfg.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(config_entry_id=cfg.entry_id, identifiers={("test", "cam")})
+    cam = reg.async_get_or_create("camera", "test", "cam", suggested_object_id="gate", device_id=device.id)
+    spk = reg.async_get_or_create(
+        "media_player", "test", "cam_spk", suggested_object_id="gate_speaker", device_id=device.id
+    )
+    person = reg.async_get_or_create(
+        "binary_sensor", "test", "cam_p", suggested_object_id="gate_person", device_id=device.id
+    )
+    hass.states.async_set(cam.entity_id, "idle")
+    hass.states.async_set(spk.entity_id, "idle")
+    hass.states.async_set(person.entity_id, "off", {"device_class": "occupancy"})
+    hass.states.async_set("person.a", "not_home")
+    entry = await _setup(
+        hass, options={"ai_task_entity": "ai_task.test", "cameras": [cam.entity_id], "tts_entity": "tts.test"}
+    )
+    w = entry.runtime_data
+    w.switches["shadow_mode"] = False
+    w.switches["talk_back"] = True
+    hass.states.async_set(person.entity_id, "on", {"device_class": "occupancy"})
+    await hass.async_block_till_done()
+    w._flush(None)
+    job = await w._queue.get()
+    assert job.priority == 0 and job.looks == [(cam.entity_id, "person")]
+    await w._run_job(job)
+    await hass.async_block_till_done()
+    assert asks[0].data["attachments"][0]["media_content_id"] == f"media-source://camera/{cam.entity_id}"
+    assert "white hoodie" in asks[1].data["instructions"]
+    rec = w.records[-1]
+    assert rec.evidence["seen"][0]["look"] == "white hoodie"
+    said = [c for c in tts if c.data["media_player_entity_id"] == spk.entity_id]
+    assert said and "you in the white hoodie" in said[0].data["message"]
+
+
+async def test_reminders_use_the_phrase_bank_but_first_alert_is_plain(hass: HomeAssistant) -> None:
+    async def fake_generate(call: ServiceCall):
+        return {"data": {"first": ["{name} is still open, just so you know."], "repeat": ["{name}, again."]}}
+
+    hass.services.async_register("ai_task", "generate_data", fake_generate, supports_response=SupportsResponse.ONLY)
+    hass.states.async_set("ai_task.test", "ok")
+    hass.states.async_set("binary_sensor.test_door", "off", {"device_class": "door", "friendly_name": "Test door"})
+    entry = await _setup(
+        hass, options={"ai_task_entity": "ai_task.test"}, subentries=[_rule("binary_sensor.test_door", repeat=1)]
+    )
+    w = entry.runtime_data
+    await w._build_bank()
+    assert w.bank.lines
+    hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door", "friendly_name": "Test door"})
+    await hass.async_block_till_done()
+    assert w.records[-1].headline == "Test door is on."
+    for key in w._rule_fired:
+        w._rule_fired[key] -= 120  # the reminder is due
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=31))
+    await hass.async_block_till_done()
+    assert w.records[-1].headline == "Test door is still open, just so you know."
+
+
+async def test_chat_guidance_needs_admin_confirmation_and_undoes(
+    hass: HomeAssistant, hass_admin_user, hass_read_only_user
+) -> None:
+    entry = await _setup(hass)
+    w = entry.runtime_data
+
+    def ctx(user):
+        return llm.LLMContext(
+            platform="test", context=Context(user_id=user.id), language="en", assistant=None, device_id=None
+        )
+
+    api = await llm.async_get_api(hass, DOMAIN, ctx(hass_admin_user))
+    preview = await _call(api, llm.ToolInput("house_watch_add_guidance", {"text": "School run at 8 is normal"}))
+    assert preview["needs_confirmation"] and not w.guidance
+    done = await _call(
+        api, llm.ToolInput("house_watch_add_guidance", {"text": "School run at 8 is normal", "confirmed": True})
+    )
+    assert done["done"] and w.guidance[0]["text"] == "School run at 8 is normal"
+    assert "School run" in "\n".join(w._guidance_lines())
+    undone = await _call(api, llm.ToolInput("house_watch_undo", {"confirmed": True}))
+    assert undone["done"] and not w.guidance
+
+    ro = await llm.async_get_api(hass, DOMAIN, ctx(hass_read_only_user))
+    denied = await _call(ro, llm.ToolInput("house_watch_add_guidance", {"text": "x", "confirmed": True}))
+    assert "error" in denied and not w.guidance
+    status = await _call(ro, llm.ToolInput("house_watch_status", {}))
+    assert status["health"] in ("ok", "degraded", "failed")
+
+
+async def test_rules_can_only_be_paused_for_a_day_by_chat(hass: HomeAssistant, hass_admin_user) -> None:
+    hass.states.async_set("binary_sensor.test_door", "off", {"device_class": "door"})
+    entry = await _setup(hass, subentries=[_rule("binary_sensor.test_door", severity="advise")])
+    w = entry.runtime_data
+    hass.states.async_set("binary_sensor.test_door", "on", {"device_class": "door"})
+    await hass.async_block_till_done()
+    rec = w.records[-1]
+    ctx = llm.LLMContext(
+        platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
+    )
+    api = await llm.async_get_api(hass, DOMAIN, ctx)
+    res = await _call(api, llm.ToolInput("house_watch_silence", {"finding_id": rec.id, "hours": 0, "confirmed": True}))
+    assert res["for"] == "24 hours"
+    assert w.suppressed[rec.dedupe_key] > 0
+    why = await _call(api, llm.ToolInput("house_watch_explain", {"finding_id": rec.id}))
+    assert why["silenced"] and "Always-tell-me rule" in why["reason"]
+
+
+async def test_self_check_announces_after_grace(hass: HomeAssistant) -> None:
+    hass.states.async_set("ai_task.test", "unavailable")
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.test"})
+    w = entry.runtime_data
+    w._tick_health(None)
+    assert not any(r.dedupe_key == "self:health" for r in w.records)
+    w._health_bad_since -= 600
+    w._tick_health(None)
+    rec = w.records[-1]
+    assert rec.dedupe_key == "self:health" and "language model" in rec.headline
+    hass.states.async_set("ai_task.test", "ok")
+    w.llm_available = True
+    w._tick_health(None)
+    assert rec.resolved
+
+
+async def test_options_guidance_step(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == "menu"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "guidance"})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"guidance": "One\nTwo\n"})
+    assert result["type"] == "create_entry"
+    assert [g["text"] for g in entry.runtime_data.guidance] == ["One", "Two"]

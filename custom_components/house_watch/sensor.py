@@ -1,4 +1,4 @@
-"""Sensors: profile, last finding, open advisories, health."""
+"""Sensors: profile, last finding, open advisories, health, guidance, last seen."""
 
 from __future__ import annotations
 
@@ -18,7 +18,16 @@ async def async_setup_entry(
 ) -> None:
     """Add sensors."""
     w = entry.runtime_data
-    async_add_entities([ProfileSensor(w), LastFindingSensor(w), AdvisoriesSensor(w), HealthSensor(w)])
+    async_add_entities(
+        [
+            ProfileSensor(w),
+            LastFindingSensor(w),
+            AdvisoriesSensor(w),
+            HealthSensor(w),
+            GuidanceSensor(w),
+            LastSeenSensor(w),
+        ]
+    )
 
 
 class ProfileSensor(HouseWatchEntity, SensorEntity):
@@ -110,3 +119,34 @@ class HealthSensor(HouseWatchEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return self.watcher.health()[1]
+
+
+class GuidanceSensor(HouseWatchEntity, SensorEntity):
+    """How many standing instructions the household has given; the list is in attributes."""
+
+    def __init__(self, watcher) -> None:
+        super().__init__(watcher, "guidance")
+
+    @property
+    def native_value(self) -> int:
+        return len(self.watcher.guidance)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"items": self.watcher.guidance}
+
+
+class LastSeenSensor(HouseWatchEntity, SensorEntity):
+    """The latest camera description, for cards and for checking vision speed."""
+
+    def __init__(self, watcher) -> None:
+        super().__init__(watcher, "last_seen")
+
+    @property
+    def native_value(self) -> str | None:
+        seen = self.watcher.last_seen
+        return seen["description"][:255] if seen else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        return self.watcher.last_seen

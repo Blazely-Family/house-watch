@@ -1,4 +1,4 @@
-"""Buttons: feedback on the latest finding."""
+"""Buttons: acknowledge and feedback on the latest finding."""
 
 from __future__ import annotations
 
@@ -15,7 +15,24 @@ async def async_setup_entry(
 ) -> None:
     """Add feedback buttons."""
     w = entry.runtime_data
-    async_add_entities([FeedbackButton(w, "useful"), FeedbackButton(w, "not_useful"), FeedbackButton(w, "never")])
+    async_add_entities(
+        [
+            AcknowledgeButton(w),
+            FeedbackButton(w, "useful"),
+            FeedbackButton(w, "not_useful"),
+            FeedbackButton(w, "never"),
+        ]
+    )
+
+
+class AcknowledgeButton(HouseWatchEntity, ButtonEntity):
+    """Got it: stop escalating the latest alert."""
+
+    def __init__(self, watcher) -> None:
+        super().__init__(watcher, "acknowledge")
+
+    async def async_press(self) -> None:
+        self.watcher.acknowledge(None)
 
 
 class FeedbackButton(HouseWatchEntity, ButtonEntity):

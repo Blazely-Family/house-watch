@@ -11,8 +11,10 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import llm
 
 from .const import DOMAIN
+from .llm_api import HouseWatchAPI
 from .watcher import Watcher
 
 PLATFORMS: list[Platform] = [
@@ -56,6 +58,17 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     async def unsnooze(call: ServiceCall) -> None:
         _watcher().unsnooze(call.data["dedupe_key"])
 
+    async def acknowledge(call: ServiceCall) -> None:
+        if not _watcher().acknowledge(call.data.get("finding_id")):
+            raise ServiceValidationError("No matching finding")
+
+    async def add_guidance(call: ServiceCall) -> ServiceResponse:
+        return {"guidance": _watcher().add_guidance(call.data["text"], by=call.context.user_id)}
+
+    async def remove_guidance(call: ServiceCall) -> None:
+        if not _watcher().remove_guidance(call.data["guidance_id"], by=call.context.user_id):
+            raise ServiceValidationError("No matching guidance")
+
     hass.services.async_register(
         DOMAIN,
         "get_findings",
@@ -93,6 +106,19 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     hass.services.async_register(
         DOMAIN, "unsnooze", unsnooze, schema=vol.Schema({vol.Required("dedupe_key"): cv.string})
     )
+    hass.services.async_register(
+        DOMAIN, "acknowledge", acknowledge, schema=vol.Schema({vol.Optional("finding_id"): cv.string})
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "add_guidance",
+        add_guidance,
+        schema=vol.Schema({vol.Required("text"): vol.All(cv.string, vol.Length(min=1, max=300))}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "remove_guidance", remove_guidance, schema=vol.Schema({vol.Required("guidance_id"): cv.string})
+    )
     return True
 
 
@@ -101,6 +127,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HouseWatchConfigEntry) -
     watcher = Watcher(hass, entry)
     entry.runtime_data = watcher
     await watcher.async_start()
+    entry.async_on_unload(llm.async_register_api(hass, HouseWatchAPI(hass, watcher)))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True

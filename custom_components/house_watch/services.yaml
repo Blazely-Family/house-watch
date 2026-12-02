@@ -45,3 +45,21 @@ unsnooze:
       required: true
       selector:
         text:
+acknowledge:
+  fields:
+    finding_id:
+      selector:
+        text:
+add_guidance:
+  fields:
+    text:
+      required: true
+      selector:
+        text:
+          multiline: true
+remove_guidance:
+  fields:
+    guidance_id:
+      required: true
+      selector:
+        text:

@@ -21,9 +21,10 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.event import async_call_later, async_track_time_change, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .baseline import RESTING_STATES, Baseline
 from .const import (
@@ -32,6 +33,7 @@ from .const import (
     CONF_AI_TASK_ENTITY,
     CONF_ALARM_PANEL,
     CONF_ANNOUNCE_SCRIPT,
+    CONF_CAMERAS,
     CONF_DARK_ENTITY,
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
@@ -39,7 +41,9 @@ from .const import (
     CONF_NOTIFY_SERVICES,
     CONF_PERSONA,
     CONF_PERSONS,
+    CONF_QUIET_AREAS,
     CONF_SPEAKERS,
+    CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
     DEFAULT_IGNORE_LABEL,
     DEFAULT_PERSONA,
@@ -64,11 +68,21 @@ from .const import (
     TUNABLES,
     WATCHED_DOMAINS,
 )
-from .evidence import gather, is_opening, is_presence
+from .evidence import gather, is_opening, is_presence, is_request
 from .models import Evidence, Finding, Observation
+from .personality import (
+    DEFAULT_STYLE,
+    PhraseBank,
+    bank_instructions,
+    bank_structure,
+    fill,
+    tier_for,
+)
 from .policy import Route, effective_profile, route
+from .routing import Panel, Phone, choose_panels, choose_phones, needs_escalation
 from .rules import AlwaysRule
 from .triage import build_instructions, structure, validate
+from .vision import talkback_line, validate_vision, vision_instructions, vision_structure, wants_vision
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +99,13 @@ COALESCE_SECONDS = 20
 RULE_TICK = timedelta(seconds=30)
 LLM_TIMEOUT = 45
 LLM_FINDING_TTL = 2 * 60 * 60
+VISION_TIMEOUT = 12
+TALKBACK_GAP = 15 * 60
+WEEK = 7 * 24 * 3600
+HEALTH_GRACE = 3  # minutes a problem must last before it is announced
+MAX_GUIDANCE = 50
+MAX_CHANGES = 30
+WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 
 
 @dataclass(slots=True)
@@ -101,8 +122,9 @@ class _EntityInfo:
 class _Job:
     priority: int
     created: float
-    kind: str = field(compare=False)  # "triage" | "review"
+    kind: str = field(compare=False)  # "triage" | "review" | "bank"
     items: list[tuple[Observation, list[str], Evidence]] = field(compare=False, default_factory=list)
+    looks: list[tuple[str, str]] = field(compare=False, default_factory=list)  # (camera, kind)
     lines: list[str] = field(compare=False, default_factory=list)
     entity_ids: list[str] = field(compare=False, default_factory=list)
 
@@ -140,6 +162,22 @@ class Watcher:
         self._zscore_flagged: dict[str, float] = {}
         self._rules: list[AlwaysRule] = []
         self._rule_entities: set[str] = set()
+        # Routing and acknowledgement
+        self.last_motion: dict[str, float] = {}  # area_id -> ts
+        self._escalations: dict[str, Callable[[], None]] = {}
+        # Personality
+        self.bank = PhraseBank()
+        self.style = DEFAULT_STYLE
+        self._fired: dict[str, list[float]] = {}  # dedupe_key -> recent fire times
+        # Vision
+        self._talkback_last: dict[str, float] = {}
+        self.last_seen: dict[str, Any] | None = None
+        # Guidance from the household, and an undo log of chat changes
+        self.guidance: list[dict[str, Any]] = []
+        self.changes: list[dict[str, Any]] = []
+        # Self-monitoring
+        self._health_bad_since: float | None = None
+        self._health_announced: str = "ok"
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -167,6 +205,10 @@ class Watcher:
             self.records.append(Finding.from_dict(rec))
         self.suppressed = dict(data.get("suppressed", {}))
         self.plates = dict(data.get("plates", {}))
+        self.bank = PhraseBank.from_dict(data.get("bank"))
+        self._fired = {k: list(v) for k, v in data.get("fired", {}).items()}
+        self.guidance = list(data.get("guidance", []))
+        self.changes = list(data.get("changes", []))
         self._rules = self.rules
         self._rule_entities = {e for r in self._rules for e in r.entities}
 
@@ -175,7 +217,15 @@ class Watcher:
         self._unsubs.append(self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._on_registry_update))
         self._unsubs.append(async_track_time_interval(self.hass, self._tick_rules, RULE_TICK))
         self._unsubs.append(async_track_time_interval(self.hass, self._tick_review, timedelta(minutes=1)))
-        self._tasks.append(self.entry.async_create_background_task(self.hass, self._worker(), "house_watch_worker"))
+        self._unsubs.append(async_track_time_interval(self.hass, self._tick_health, timedelta(minutes=1)))
+        self._unsubs.append(async_track_time_change(self.hass, self._nightly, hour=3, minute=17, second=0))
+        for n in range(WORKERS):
+            self._tasks.append(
+                self.entry.async_create_background_task(self.hass, self._worker(), f"house_watch_worker_{n}")
+            )
+        if self._rules and any(r.rule_id not in self.bank.lines for r in self._rules):
+            # New rules get lines soon rather than waiting for the night.
+            self._unsubs.append(async_call_later(self.hass, 120, self.queue_bank))
         if self.baseline.built_at is None:
             self._tasks.append(
                 self.entry.async_create_background_task(self.hass, self._bootstrap(), "house_watch_bootstrap")
@@ -190,6 +240,9 @@ class Watcher:
         self._unsubs.clear()
         if self._flush_unsub:
             self._flush_unsub()
+        for cancel in self._escalations.values():
+            cancel()
+        self._escalations.clear()
         for task in self._tasks:
             task.cancel()
         await self.store.async_save(self._data())
@@ -200,6 +253,10 @@ class Watcher:
             "records": [r.as_dict() for r in self.records],
             "suppressed": self.suppressed,
             "plates": self.plates,
+            "bank": self.bank.to_dict(),
+            "fired": self._fired,
+            "guidance": self.guidance,
+            "changes": self.changes[-MAX_CHANGES:],
         }
 
     def _save_later(self) -> None:
@@ -260,6 +317,12 @@ class Watcher:
         if alarm:
             ctx["alarm"] = alarm
         return ctx
+
+    def _person_for_user(self, user_id: str) -> str | None:
+        for st in self.hass.states.async_all("person"):
+            if st.attributes.get("user_id") == user_id:
+                return st.name
+        return None
 
     def _info(self, entity_id: str, state: State) -> _EntityInfo:
         cached = self._info_cache.get(entity_id)
@@ -349,6 +412,12 @@ class Watcher:
             device_id=info.device_id,
             attrs=attrs,
         )
+        if new.context.user_id and is_request(obs):
+            who = self._person_for_user(new.context.user_id)
+            if who:
+                obs.attrs["by"] = who
+        if is_presence(obs) and obs.area_id:
+            self.last_motion[obs.area_id] = ts
         self.timeline.append(obs)
         while self.timeline and self.timeline[0].ts < ts - TIMELINE_SECONDS:
             self.timeline.popleft()
@@ -449,25 +518,44 @@ class Watcher:
                 self._rule_fired.pop(key, None)
                 self._resolve_key(f"rule:{rule.rule_id}:{entity_id}")
             return
-        if not rule.due(self._rule_fired.get(key), now):
+        previous = self._rule_fired.get(key)
+        if not rule.due(previous, now):
             return
         self._rule_fired[key] = now
         minutes = (now - since) / 60
+        dedupe = f"rule:{rule.rule_id}:{entity_id}"
+        count = self._count_fired(dedupe, now)
+        plain = rule.headline(state.name, state.state, minutes)
+        headline = plain
+        # Danger stays plain: the first alert about something is the bare facts.
+        # Repeats and advisories get a fresh line so people keep listening.
+        if self.style != "off" and (previous is not None or rule.severity != SEVERITY_ALERT):
+            line = self.bank.pick(rule.rule_id, tier_for(count))
+            if line:
+                headline = fill(line, name=state.name, minutes=minutes, state=state.state, count=count)
         self._emit(
             Finding(
                 id=uuid.uuid4().hex[:12],
                 ts=now,
                 source=f"rule:{rule.title}",
                 severity=rule.severity,
-                headline=rule.headline(state.name, state.state, minutes),
-                reason=f"Always-tell-me rule '{rule.title}' matched.",
-                dedupe_key=f"rule:{rule.rule_id}:{entity_id}",
+                headline=headline,
+                reason=f"Always-tell-me rule '{rule.title}' matched: {plain}",
+                dedupe_key=dedupe,
                 profile=self.profile,
                 entity_ids=[entity_id],
+                evidence={"times_this_week": count, "reminder": previous is not None},
             ),
             from_llm=False,
             reminder=True,
         )
+
+    def _count_fired(self, key: str, now: float) -> int:
+        """Record a firing and return how many times this week, this one included."""
+        times = [t for t in self._fired.get(key, []) if now - t < WEEK]
+        times.append(now)
+        self._fired[key] = times[-100:]
+        return len(times)
 
     # ------------------------------------------------------------------
     # Candidate batching and the LLM worker
@@ -484,9 +572,48 @@ class Watcher:
         items, self._pending = self._pending, []
         if not items:
             return
+        items = items[:12]
         urgent = any(is_presence(o) or "license_plate" in o.attrs or "away" in " ".join(r) for o, r, _ in items)
-        self._queue.put_nowait(_Job(priority=1 if urgent else 3, created=time.time(), kind="triage", items=items[:12]))
+        looks = self._looks_for(items)
+        priority = 0 if looks else (1 if urgent else 3)
+        self._queue.put_nowait(_Job(priority=priority, created=time.time(), kind="triage", items=items, looks=looks))
         self.notify_entities()
+
+    def _cameras(self) -> dict[str, tuple[str | None, str | None]]:
+        """Allowed cameras -> (device_id, area_id)."""
+        out: dict[str, tuple[str | None, str | None]] = {}
+        for cam in self.options.get(CONF_CAMERAS) or []:
+            st = self.hass.states.get(cam)
+            if st is None:
+                continue
+            info = self._info(cam, st)
+            out[cam] = (info.device_id, info.area_id)
+        return out
+
+    def _looks_for(self, items: list[tuple[Observation, list[str], Evidence]]) -> list[tuple[str, str]]:
+        """Which allowed cameras to look through for these candidates.
+
+        People are looked at at night or when away; vehicles any time. One
+        look per camera per batch, same device first, then same area.
+        """
+        if not self.switches["vision"] or not self._llm_ready():
+            return []
+        cams = self._cameras()
+        if not cams:
+            return []
+        profile = self.profile
+        looks: dict[str, str] = {}
+        for obs, _reasons, _ev in items:
+            kind = wants_vision(obs)
+            if kind is None or (kind == "person" and profile not in (PROFILE_NIGHT, PROFILE_AWAY)):
+                continue
+            match = [c for c, (dev, _a) in cams.items() if dev and dev == obs.device_id]
+            if not match:
+                match = [c for c, (_d, area) in cams.items() if area and area == obs.area_id]
+            for cam in match[:1]:
+                if cam not in looks or kind == "person":
+                    looks[cam] = kind
+        return list(looks.items())[:3]
 
     @callback
     def _tick_review(self, now: datetime) -> None:
@@ -559,12 +686,14 @@ class Watcher:
 
     async def _run_job(self, job: _Job) -> None:
         stale = time.time() - job.created > self.tunables["stale_after"] + COALESCE_SECONDS
-        if not self._llm_ready() or (stale and job.priority > 1):
+        if not self._llm_ready() or (stale and job.priority > 1 and job.kind != "bank"):
             if job.kind == "triage":
                 self._fallback(job, "LLM off or request went stale")
             return
         if job.kind == "triage":
             await self._triage(job)
+        elif job.kind == "bank":
+            await self._build_bank()
         else:
             await self._review(job)
 
@@ -609,21 +738,28 @@ class Watcher:
                 break
         return out
 
-    async def _ask(self, task_name: str, instructions: str) -> Any:
+    async def _ask(
+        self,
+        task_name: str,
+        instructions: str,
+        *,
+        struct: dict[str, Any] | None = None,
+        attachments: list[dict[str, str]] | None = None,
+        timeout: float = LLM_TIMEOUT,
+    ) -> Any:
         started = time.monotonic()
+        payload: dict[str, Any] = {
+            "task_name": task_name,
+            "entity_id": self.options[CONF_AI_TASK_ENTITY],
+            "instructions": instructions,
+            "structure": struct or structure(),
+        }
+        if attachments:
+            payload["attachments"] = attachments
         try:
-            async with asyncio.timeout(LLM_TIMEOUT):
+            async with asyncio.timeout(timeout):
                 resp = await self.hass.services.async_call(
-                    "ai_task",
-                    "generate_data",
-                    {
-                        "task_name": task_name,
-                        "entity_id": self.options[CONF_AI_TASK_ENTITY],
-                        "instructions": instructions,
-                        "structure": structure(),
-                    },
-                    blocking=True,
-                    return_response=True,
+                    "ai_task", "generate_data", payload, blocking=True, return_response=True
                 )
         except Exception as err:  # noqa: BLE001 - any failure means fall back
             _LOGGER.warning("House Watch LLM call failed: %s", err)
@@ -633,7 +769,30 @@ class Watcher:
         self.last_llm_latency = round(time.monotonic() - started, 2)
         return (resp or {}).get("data")
 
+    async def _look(self, camera: str, kind: str) -> dict[str, Any] | None:
+        """One snapshot through one allowed camera, described by the VLM."""
+        st = self.hass.states.get(camera)
+        name = st.name if st else camera
+        started = time.monotonic()
+        answer = await self._ask(
+            "House Watch look",
+            vision_instructions(kind, name, {"time": dt_util.now().strftime("%H:%M"), "dark": self.dark}),
+            struct=vision_structure(),
+            attachments=[{"media_content_id": f"media-source://camera/{camera}", "media_content_type": "image/jpeg"}],
+            timeout=VISION_TIMEOUT,
+        )
+        seen = validate_vision(answer)
+        if seen is None:
+            return None
+        seen |= {"camera": camera, "camera_name": name, "latency_s": round(time.monotonic() - started, 2)}
+        self.last_seen = seen | {"ts": time.time()}
+        return seen
+
     async def _triage(self, job: _Job) -> None:
+        seen: list[dict[str, Any]] = []
+        if job.looks:
+            results = await asyncio.gather(*(self._look(cam, kind) for cam, kind in job.looks))
+            seen = [r for r in results if r]
         items_text = []
         allowed: set[str] = set()
         for obs, reasons, ev in job.items:
@@ -655,6 +814,8 @@ class Watcher:
             items=items_text,
             recent=self._recent_lines(),
             feedback=self._feedback_lines(allowed),
+            guidance=self._guidance_lines(),
+            seen=[f"{s['camera_name']}: {s['description']}" for s in seen],
         )
         answer = await self._ask("House Watch triage", instructions)
         if answer is None:
@@ -666,16 +827,19 @@ class Watcher:
             self._fallback(job, "LLM answer unusable")
             return
         first = job.items[0]
-        self._emit_llm(
+        finding = self._emit_llm(
             verdict,
             "triage",
             rarity=None,
             evidence={
                 "items": items_text,
                 "evidence": first[2].summary(),
+                "seen": seen,
             },
             default_ids=[o.entity_id for o, _, _ in job.items],
         )
+        if finding is not None and seen:
+            await self._talk_back(finding, seen)
 
     async def _review(self, job: _Job) -> None:
         instructions = build_instructions(
@@ -686,6 +850,7 @@ class Watcher:
             items=job.lines,
             recent=self._recent_lines(15),
             feedback=self._feedback_lines(set(job.entity_ids)),
+            guidance=self._guidance_lines(),
         )
         answer = await self._ask("House Watch situation review", instructions)
         if answer is None:
@@ -703,28 +868,27 @@ class Watcher:
         rarity: float | None,
         evidence: dict[str, Any],
         default_ids: list[str],
-    ) -> None:
+    ) -> Finding | None:
         # Ignores are still recorded in shadow mode so the household can see what it skipped.
         if verdict["verdict"] == SEVERITY_IGNORE and not self.switches["shadow_mode"]:
-            return
-        self._emit(
-            Finding(
-                id=uuid.uuid4().hex[:12],
-                ts=time.time(),
-                source=source,
-                severity=verdict["verdict"],
-                headline=verdict["headline"],
-                reason=verdict["reason"],
-                dedupe_key=verdict["dedupe_key"],
-                profile=self.profile,
-                entity_ids=verdict["entity_ids"] or default_ids,
-                evidence=evidence,
-                rarity=rarity,
-                llm={"latency_s": self.last_llm_latency},
-                shadow=self.switches["shadow_mode"],
-            ),
-            from_llm=True,
+            return None
+        finding = Finding(
+            id=uuid.uuid4().hex[:12],
+            ts=time.time(),
+            source=source,
+            severity=verdict["verdict"],
+            headline=verdict["headline"],
+            reason=verdict["reason"],
+            dedupe_key=verdict["dedupe_key"],
+            profile=self.profile,
+            entity_ids=verdict["entity_ids"] or default_ids,
+            evidence=evidence,
+            rarity=rarity,
+            llm={"latency_s": self.last_llm_latency},
+            shadow=self.switches["shadow_mode"],
         )
+        self._emit(finding, from_llm=True)
+        return finding
 
     # ------------------------------------------------------------------
     # Findings, delivery, feedback
@@ -775,52 +939,244 @@ class Watcher:
         self._save_later()
         self.notify_entities()
 
-    async def _deliver(self, finding: Finding, r: Route) -> None:
-        if r.panels:
-            await self._speak(finding.headline)
-        if r.phones:
-            await self._push(finding)
+    # ---- routing ---------------------------------------------------------
 
-    async def _speak(self, message: str) -> None:
+    def _panels(self) -> list[Panel]:
+        quiet = set(self.options.get(CONF_QUIET_AREAS) or [])
+        out = []
+        for ent in self.options.get(CONF_SPEAKERS) or []:
+            st = self.hass.states.get(ent)
+            area = self._info(ent, st).area_id if st is not None else None
+            out.append(Panel(entity_id=ent, area_id=area, sleeping=area in quiet))
+        return out
+
+    def _phone_owners(self) -> dict[str, str]:
+        """mobile_app notify service -> person entity, from each person's trackers."""
+        ent_reg = er.async_get(self.hass)
+        dev_reg = dr.async_get(self.hass)
+        owners: dict[str, str] = {}
+        for st in self.hass.states.async_all("person"):
+            for tracker in st.attributes.get("device_trackers") or []:
+                entry = ent_reg.async_get(tracker)
+                if entry is None or entry.device_id is None or entry.platform != "mobile_app":
+                    continue
+                device = dev_reg.async_get(entry.device_id)
+                if device is None:
+                    continue
+                for name in (device.name, device.name_by_user):
+                    if name:
+                        owners[f"mobile_app_{slugify(name)}"] = st.entity_id
+        return owners
+
+    def _phones(self) -> list[Phone]:
+        owners = self._phone_owners()
+        return [
+            Phone(service=svc.removeprefix("notify."), person=owners.get(svc.removeprefix("notify.")))
+            for svc in self.options.get(CONF_NOTIFY_SERVICES) or []
+        ]
+
+    def _actors(self, finding: Finding) -> set[str]:
+        """People who asked for whatever this finding is about, if known."""
+        ids = set(finding.entity_ids)
+        if not ids:
+            return set()
+        subjects = [o for o in self.timeline if o.entity_id in ids]
+        devices = {o.device_id for o in subjects if o.device_id}
+        areas = {o.area_id for o in subjects if o.area_id}
+        names: set[str] = set()
+        for o in self.timeline:
+            if o.ts < finding.ts - 600 or not is_request(o):
+                continue
+            if o.entity_id in ids or o.device_id in devices or o.area_id in areas:
+                for key in ("by", "actor"):
+                    if o.attrs.get(key):
+                        names.add(str(o.attrs[key]).strip().lower())
+        people: set[str] = set()
+        for st in self.hass.states.async_all("person"):
+            full = st.name.strip().lower()
+            first = full.split(" ")[0] if full else ""
+            if any(n == full or (first and n.split(" ")[0] == first) for n in names):
+                people.add(st.entity_id)
+        return people
+
+    async def _deliver(self, finding: Finding, r: Route, *, escalated: bool = False) -> None:
+        panels = self._panels()
+        phones = self._phones()
+        sent_panels = list(finding.delivery.get("panel_targets", []))
+        sent_phones = list(finding.delivery.get("phone_targets", []))
+        why: list[str] = []
+        p_targets: list[str] = []
+        ph_targets: list[str] = []
+        if r.panels:
+            p_targets, p_why = choose_panels(
+                panels, last_motion=self.last_motion, now=time.time(), profile=finding.profile, escalated=escalated
+            )
+            why.append(f"panels: {p_why}")
+        if r.phones:
+            ph_targets, ph_why = choose_phones(
+                phones,
+                profile=finding.profile,
+                severity=finding.severity,
+                actor_people=self._actors(finding),
+                escalated=escalated,
+            )
+            why.append(f"phones: {ph_why}")
+        p_new = [p for p in p_targets if p not in sent_panels]
+        ph_new = [p for p in ph_targets if p not in sent_phones]
+        finding.delivery["panel_targets"] = sent_panels + p_new
+        finding.delivery["phone_targets"] = sent_phones + ph_new
+        finding.delivery["routing"] = finding.delivery.get("routing", []) + [
+            ("escalated " if escalated else "") + "; ".join(why)
+        ]
+        if r.panels and (p_new or (not panels and not escalated)):
+            # No speakers listed: the announcement script decides where.
+            await self._speak(finding.headline, p_new)
+        if ph_new:
+            await self._push(finding, ph_new)
+        if not escalated and not finding.shadow:
+            all_panels = (
+                choose_panels(
+                    panels, last_motion=self.last_motion, now=time.time(), profile=finding.profile, escalated=True
+                )[0]
+                if r.panels
+                else []
+            )
+            all_phones = [p.service for p in phones] if r.phones else []
+            if needs_escalation(
+                finding.severity,
+                finding.profile,
+                first_panels=p_targets,
+                all_panels=all_panels,
+                first_phones=ph_targets,
+                all_phones=all_phones,
+            ):
+                self._schedule_escalation(finding, r)
+        self._save_later()
+        self.notify_entities()
+
+    def _schedule_escalation(self, finding: Finding, r: Route) -> None:
+        @callback
+        def _fire(_now: datetime) -> None:
+            self._escalations.pop(finding.id, None)
+            if finding.acked or finding.resolved or finding.feedback:
+                return
+            finding.delivery["escalated"] = True
+            self.hass.async_create_task(self._deliver(finding, r, escalated=True))
+
+        self._cancel_escalation(finding.id)
+        self._escalations[finding.id] = async_call_later(self.hass, self.tunables["escalate_after"] * 60, _fire)
+
+    def _cancel_escalation(self, finding_id: str) -> None:
+        cancel = self._escalations.pop(finding_id, None)
+        if cancel:
+            cancel()
+
+    async def _speak(self, message: str, speakers: list[str] | None = None) -> None:
         script = self.options.get(CONF_ANNOUNCE_SCRIPT)
         try:
             if script:
-                await self.hass.services.async_call(
-                    "script", script.split(".", 1)[1], {"message": message}, blocking=False
-                )
+                data: dict[str, Any] = {"message": message}
+                if speakers:
+                    data["speakers"] = speakers
+                await self.hass.services.async_call("script", script.split(".", 1)[1], data, blocking=False)
                 return
             tts = self.options.get(CONF_TTS_ENTITY)
-            speakers = self.options.get(CONF_SPEAKERS) or []
-            if tts and speakers:
+            targets = speakers or self.options.get(CONF_SPEAKERS) or []
+            if tts and targets:
                 await self.hass.services.async_call(
                     "tts",
                     "speak",
-                    {"media_player_entity_id": speakers, "message": message},
+                    {"media_player_entity_id": targets, "message": message},
                     target={"entity_id": tts},
                     blocking=False,
                 )
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("House Watch could not speak: %s", err)
 
-    async def _push(self, finding: Finding) -> None:
+    async def _push(self, finding: Finding, services: list[str]) -> None:
         actions = [
-            {"action": f"{ACTION_PREFIX}|useful|{finding.id}", "title": "Useful"},
+            {"action": f"{ACTION_PREFIX}|ack|{finding.id}", "title": "Got it"},
             {"action": f"{ACTION_PREFIX}|not_useful|{finding.id}", "title": "Not useful"},
             {"action": f"{ACTION_PREFIX}|never|{finding.id}", "title": "Never for this"},
         ]
         data: dict[str, Any] = {"actions": actions, "tag": finding.dedupe_key[:64]}
         if finding.severity == SEVERITY_ALERT:
             data["push"] = {"interruption-level": "time-sensitive"}
-        for svc in self.options.get(CONF_NOTIFY_SERVICES) or []:
+        for svc in services:
             try:
                 await self.hass.services.async_call(
                     "notify",
-                    svc.removeprefix("notify."),
+                    svc,
                     {"title": "House Watch", "message": finding.headline, "data": data},
                     blocking=False,
                 )
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("House Watch could not notify %s: %s", svc, err)
+
+    # ---- talk-back through an outdoor camera speaker ----------------------
+
+    def _speaker_for_camera(self, camera: str) -> str | None:
+        ent_reg = er.async_get(self.hass)
+        entry = ent_reg.async_get(camera)
+        if entry is None or entry.device_id is None:
+            return None
+        for other in er.async_entries_for_device(ent_reg, entry.device_id):
+            if other.domain == "media_player" and not other.disabled_by:
+                return other.entity_id
+        return None
+
+    async def _talk_back(self, finding: Finding, seen: list[dict[str, Any]]) -> None:
+        """Night or away, a real alert, someone in view: one clean line, once per visit."""
+        if not self.switches["talk_back"] or finding.shadow or finding.severity != SEVERITY_ALERT:
+            return
+        if finding.profile not in (PROFILE_NIGHT, PROFILE_AWAY):
+            return
+        tts = self.options.get(CONF_TTS_ENTITY)
+        if not tts:
+            return
+        now = time.time()
+        for look in seen:
+            cam = look["camera"]
+            if not look.get("people") or now - self._talkback_last.get(cam, 0) < TALKBACK_GAP:
+                continue
+            speaker = self._speaker_for_camera(cam)
+            if speaker is None:
+                continue
+            self._talkback_last[cam] = now
+            line = talkback_line(self.options.get(CONF_TALKBACK_MESSAGE, ""), look)
+            try:
+                await self.hass.services.async_call(
+                    "tts",
+                    "speak",
+                    {"media_player_entity_id": speaker, "message": line},
+                    target={"entity_id": tts},
+                    blocking=False,
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("House Watch could not talk back on %s: %s", speaker, err)
+                continue
+            finding.delivery.setdefault("talk_back", []).append({"speaker": speaker, "said": line})
+        self.notify_entities()
+
+    # ---- acknowledgement and feedback --------------------------------------
+
+    def acknowledge(self, finding_id: str | None = None) -> bool:
+        """Someone has seen it: stop escalating this situation."""
+        target = None
+        for rec in reversed(self.records):
+            if (finding_id is None and rec.acked is None and rec.delivery.get("phone_targets")) or rec.id == finding_id:
+                target = rec
+                break
+        if target is None:
+            return False
+        now = time.time()
+        for rec in self.records:
+            if rec.dedupe_key == target.dedupe_key and rec.acked is None:
+                rec.acked = now
+                self._cancel_escalation(rec.id)
+        self._save_later()
+        self.notify_entities()
+        return True
 
     @callback
     def _on_mobile_action(self, event: Event) -> None:
@@ -828,7 +1184,10 @@ class Watcher:
         if not action.startswith(f"{ACTION_PREFIX}|"):
             return
         _prefix, verdict, finding_id = (action.split("|") + ["", ""])[:3]
-        self.feedback(finding_id, verdict)
+        if verdict == "ack":
+            self.acknowledge(finding_id)
+        else:
+            self.feedback(finding_id, verdict)
 
     def feedback(self, finding_id: str | None, verdict: str) -> bool:
         """Apply household feedback to a finding (latest if id is None)."""
@@ -842,15 +1201,25 @@ class Watcher:
         if target is None:
             return False
         target.feedback = verdict
+        if target.acked is None:
+            target.acked = time.time()
+        self._cancel_escalation(target.id)
         if verdict == "never":
             self.suppressed[target.dedupe_key] = 0
         self._save_later()
         self.notify_entities()
         return True
 
-    def snooze(self, dedupe_key: str, hours: float) -> None:
+    def snooze(self, dedupe_key: str, hours: float, *, by: str | None = None) -> None:
         """Silence a situation for some hours (0 = until un-snoozed)."""
+        prev = self.suppressed.get(dedupe_key)
         self.suppressed[dedupe_key] = 0 if hours <= 0 else time.time() + hours * 3600
+        if by is not None:
+            what = "for good" if hours <= 0 else f"for {hours:g} hours"
+            self._log_change("snooze", f"silence '{dedupe_key}' {what}", {"key": dedupe_key, "prev": prev}, by)
+        for rec in self.records:
+            if rec.dedupe_key == dedupe_key:
+                self._cancel_escalation(rec.id)
         self._save_later()
 
     def unsnooze(self, dedupe_key: str) -> None:
@@ -862,6 +1231,7 @@ class Watcher:
         for rec in self.records:
             if rec.dedupe_key == key and not rec.resolved:
                 rec.resolved = True
+                self._cancel_escalation(rec.id)
         self._cooldowns.pop(key, None)
         self.notify_entities()
 
@@ -877,9 +1247,170 @@ class Watcher:
                 and all(self._state(e) in RESTING_STATES for e in rec.entity_ids)
             ):
                 rec.resolved = True
+                self._cancel_escalation(rec.id)
                 changed = True
         if changed:
             self.notify_entities()
+
+    # ------------------------------------------------------------------
+    # Guidance from the household, and undo
+    # ------------------------------------------------------------------
+
+    def _guidance_lines(self) -> list[str]:
+        return [g["text"] for g in self.guidance]
+
+    def _log_change(self, kind: str, summary: str, data: dict[str, Any], by: str | None) -> None:
+        self.changes.append({"kind": kind, "summary": summary, "data": data, "by": by, "ts": time.time()})
+        del self.changes[:-MAX_CHANGES]
+
+    def add_guidance(self, text: str, *, by: str | None = None) -> dict[str, Any]:
+        """Remember a standing instruction; it is read before every judgement."""
+        item = {"id": uuid.uuid4().hex[:8], "text": text, "ts": time.time(), "by": by}
+        self.guidance.append(item)
+        del self.guidance[:-MAX_GUIDANCE]
+        self._log_change("guidance_add", f"remember: {text}", {"id": item["id"]}, by)
+        self._save_later()
+        self.notify_entities()
+        return item
+
+    def remove_guidance(self, guidance_id: str, *, by: str | None = None) -> bool:
+        """Forget a standing instruction."""
+        item = next((g for g in self.guidance if g["id"] == guidance_id), None)
+        if item is None:
+            return False
+        self.guidance.remove(item)
+        self._log_change("guidance_remove", f"forget: {item['text']}", {"item": item}, by)
+        self._save_later()
+        self.notify_entities()
+        return True
+
+    def set_guidance(self, texts: list[str]) -> None:
+        """Replace the guidance list (from Configure), keeping ids of unchanged lines."""
+        by_text = {g["text"]: g for g in self.guidance}
+        new = []
+        for text in texts:
+            text = " ".join(text.split())[:300]
+            if text:
+                new.append(
+                    by_text.get(text) or {"id": uuid.uuid4().hex[:8], "text": text, "ts": time.time(), "by": None}
+                )
+        self.guidance = new[-MAX_GUIDANCE:]
+        self._save_later()
+        self.notify_entities()
+
+    def last_change(self) -> dict[str, Any] | None:
+        """The latest change made by chat."""
+        return self.changes[-1] if self.changes else None
+
+    def undo_last_change(self) -> str | None:
+        """Reverse the latest change made by chat."""
+        if not self.changes:
+            return None
+        change = self.changes.pop()
+        data = change["data"]
+        if change["kind"] == "guidance_add":
+            self.guidance = [g for g in self.guidance if g["id"] != data["id"]]
+        elif change["kind"] == "guidance_remove":
+            self.guidance.append(data["item"])
+        elif change["kind"] == "snooze":
+            if data.get("prev") is None:
+                self.suppressed.pop(data["key"], None)
+            else:
+                self.suppressed[data["key"]] = data["prev"]
+        self._save_later()
+        self.notify_entities()
+        return change["summary"]
+
+    def find(self, finding_id: str | None) -> Finding | None:
+        """A finding by id, or the latest one worth talking about."""
+        for rec in reversed(self.records):
+            if finding_id:
+                if rec.id == finding_id:
+                    return rec
+            elif rec.severity != SEVERITY_IGNORE:
+                return rec
+        return None
+
+    def is_suppressed(self, key: str) -> bool:
+        """True when a situation is snoozed or set to never."""
+        until = self.suppressed.get(key)
+        return until is not None and (until == 0 or until > time.time())
+
+    # ------------------------------------------------------------------
+    # Personality: the nightly phrase bank
+    # ------------------------------------------------------------------
+
+    @callback
+    def queue_bank(self, _now: datetime | None = None) -> None:
+        """Ask for fresh lines (runs after everything urgent)."""
+        if self._llm_ready() and self.style != "off" and self._rules:
+            self._queue.put_nowait(_Job(priority=9, created=time.time(), kind="bank"))
+
+    @callback
+    def _nightly(self, _now: datetime) -> None:
+        self.queue_bank()
+
+    async def _build_bank(self) -> None:
+        persona = self.options.get(CONF_PERSONA) or DEFAULT_PERSONA
+        for rule in self._rules:
+            parts = [f"'{rule.title}': something is {' or '.join(rule.states)}"]
+            if rule.only_when_dark:
+                parts.append("after dark")
+            if rule.for_minutes:
+                parts.append(f"for at least {int(rule.for_minutes)} minutes")
+            plain = rule.headline("{name}", rule.states[0], max(rule.for_minutes, 1))
+            answer = await self._ask(
+                "House Watch phrase bank",
+                bank_instructions(situation=" ".join(parts), plain=plain, style=self.style, persona=persona),
+                struct=bank_structure(),
+                timeout=120,
+            )
+            if not isinstance(answer, dict):
+                continue
+            for tier in ("first", "repeat"):
+                raw = answer.get(tier) or []
+                self.bank.set_lines(rule.rule_id, tier, raw if isinstance(raw, list) else [raw], {"name"})
+        self.bank.prune({r.rule_id for r in self._rules})
+        self.bank.style = self.style
+        self.bank.built_at = time.time()
+        self._save_later()
+
+    # ------------------------------------------------------------------
+    # Self-monitoring
+    # ------------------------------------------------------------------
+
+    @callback
+    def _tick_health(self, _now: datetime) -> None:
+        """Announce when House Watch itself has been unwell for a few minutes."""
+        state, checks = self.health()
+        now = time.time()
+        if state == "ok":
+            self._health_bad_since = None
+            if self._health_announced != "ok":
+                self._health_announced = "ok"
+                self._resolve_key("self:health")
+            return
+        if self._health_bad_since is None:
+            self._health_bad_since = now
+            return
+        if now - self._health_bad_since < HEALTH_GRACE * 60 or self._health_announced == state:
+            return
+        self._health_announced = state
+        problems = checks.get("problems") or ["something is wrong"]
+        self._emit(
+            Finding(
+                id=uuid.uuid4().hex[:12],
+                ts=now,
+                source="self-check",
+                severity=SEVERITY_ALERT,
+                headline=f"House Watch needs a look: {'; '.join(problems)}.",
+                reason=f"Health is {state}: {checks}",
+                dedupe_key="self:health",
+                profile=self.profile,
+            ),
+            from_llm=False,
+            reminder=True,
+        )
 
     # ------------------------------------------------------------------
     # Views for entities and services
@@ -906,9 +1437,9 @@ class Watcher:
         return None
 
     def health(self) -> tuple[str, dict[str, Any]]:
-        """Overall health and per-check detail."""
+        """Overall health and per-check detail. `problems` lists what's wrong in plain words."""
         checks: dict[str, Any] = {}
-        problems = 0
+        problems: list[str] = []
         ai = self.options.get(CONF_AI_TASK_ENTITY)
         if not ai:
             checks["llm"] = "not configured"
@@ -918,7 +1449,7 @@ class Watcher:
             st = self._state(ai)
             if st in (None, STATE_UNAVAILABLE) or self.llm_available is False:
                 checks["llm"] = "unavailable"
-                problems += 1
+                problems.append("the language model isn't answering")
             else:
                 checks["llm"] = "ok"
         checks["llm_latency_s"] = self.last_llm_latency
@@ -926,17 +1457,25 @@ class Watcher:
         checks["speaking"] = "configured" if speak_target else "not configured"
         if speak_target and self._state(speak_target) in (None, STATE_UNAVAILABLE):
             checks["speaking"] = "unavailable"
-            problems += 1
+            problems.append("announcements are unavailable")
+        speakers = self.options.get(CONF_SPEAKERS) or []
+        offline = [s for s in speakers if self._state(s) in (None, STATE_UNAVAILABLE)]
+        checks["speakers_offline"] = offline
+        if speakers and len(offline) == len(speakers):
+            problems.append("every announcement speaker is offline")
         checks["queue_depth"] = self.queue_depth
         if self.queue_depth > 10:
-            problems += 1
+            problems.append("judgements are queuing up")
+        if self._tasks and all(t.done() for t in self._tasks if t.get_name().startswith("house_watch_worker")):
+            problems.append("the judging worker has stopped")
         checks["baseline"] = self.bootstrap_state
         checks["baseline_entities"] = len(self.baseline.counts)
         age = None if self.last_event_ts is None else int(time.time() - self.last_event_ts)
         checks["seconds_since_last_event"] = age
         if age is not None and age > 1800:
-            problems += 1
-        state = "ok" if problems == 0 else ("degraded" if problems == 1 else "failed")
+            problems.append("no events from the house for over half an hour")
+        checks["problems"] = problems
+        state = "ok" if not problems else ("degraded" if len(problems) == 1 else "failed")
         return state, checks
 
     # ------------------------------------------------------------------

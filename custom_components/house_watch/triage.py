@@ -84,6 +84,8 @@ def build_instructions(
     items: list[str],
     recent: list[str],
     feedback: list[str],
+    guidance: list[str] | None = None,
+    seen: list[str] | None = None,
 ) -> str:
     """Assemble the instructions for one triage or review call."""
     ctx = [f"{k}: {v}" for k, v in context.items()]
@@ -91,8 +93,10 @@ def build_instructions(
         SYSTEM_RULES,
         f"Voice for the headline: {persona}\n",
         _section("House notes from the owners", [house_notes] if house_notes else []),
+        _section("Standing guidance from the household (follow it unless it would hide real danger)", guidance or []),
         _section("Right now", ctx),
         _section(task, items),
+        _section("What the cameras show right now (descriptions from a vision model)", seen or []),
         _section("Recent activity (last 30 minutes, oldest first)", recent),
         _section("Past feedback from the household on similar findings", feedback),
     ]
