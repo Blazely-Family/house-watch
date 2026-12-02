@@ -322,6 +322,9 @@
       "long_running_minutes": {
         "name": "Long-running threshold"
       },
+      "relatives_disagree_minutes": {
+        "name": "Linked covers disagree for at least"
+      },
       "escalate_after": {
         "name": "Escalate after"
       },

@@ -81,6 +81,7 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "speak_budget": (3, 0, 50, 1, None),
     "stale_after": (15, 5, 120, 5, "s"),
     "long_running_minutes": (10, 1, 240, 1, "min"),
+    "relatives_disagree_minutes": (5, 1, 240, 1, "min"),
     "escalate_after": (3, 1, 30, 1, "min"),
     "windy_gust": (60, 20, 150, 5, "km/h"),
     "load_running_watts": (100, 5, 5000, 5, "W"),

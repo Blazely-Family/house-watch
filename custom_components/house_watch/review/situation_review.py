@@ -10,6 +10,9 @@ Wiring for each entity, in order:
 2. Wet or windy opening  review/wet_or_windy_opening.py (wins outright)
 3. Always on?            review/always_on.py (skip)
 4. Longer than usual     review/longer_than_usual.py
+
+Then once over all the covers: review/relatives_disagree.py (a cover and the
+cover it hangs off saying opposite things).
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from homeassistant.core import callback
 from ..house import weather
 from ..judge.jobs import Job, JobQueue
 from ..learn.state_since import since_ts
-from . import longer_than_usual, wet_or_windy_opening
+from . import longer_than_usual, relatives_disagree, wet_or_windy_opening
 from .always_on import is_its_normal
 from .held import Held
 from .in_scope import in_scope
@@ -54,6 +57,13 @@ class SituationReview:
         baseline = self.memory.baseline
         lines: list[str] = []
         ids: list[str] = []
+        covers = [
+            Held(state=st, info=self.house.info(st.entity_id, st), elapsed=now - since_ts(self.memory.since, st))
+            for st in self.house.hass.states.async_all("cover")
+        ]
+        for line, pair in relatives_disagree.check(covers, self.house.settings.tunables["relatives_disagree_minutes"]):
+            lines.append(line)
+            ids += [entity_id for entity_id in pair if entity_id not in ids]
         for st in self.house.hass.states.async_all():
             info = in_scope(st, self.house.info)
             if info is None:

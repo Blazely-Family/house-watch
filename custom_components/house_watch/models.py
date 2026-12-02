@@ -44,6 +44,7 @@ class Observation:
     area_id: str | None = None
     area_name: str | None = None
     device_id: str | None = None
+    parent_device_id: str | None = None  # the device this one hangs off, if any
     attrs: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
