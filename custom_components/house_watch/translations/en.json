@@ -10,6 +10,8 @@
           "persons": "People",
           "alarm_panel": "Alarm panel",
           "weather": "Weather",
+          "rain_sensor": "Rain rate sensor",
+          "gust_sensor": "Wind gust sensor",
           "announce_script": "Announcement script",
           "tts_entity": "Text-to-speech",
           "speakers": "Speakers",
@@ -27,7 +29,9 @@
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
-          "weather": "Optional. Current conditions and wind are given to every judgement, so open doors in rain or wind can be noticed.",
+          "weather": "Optional. Current conditions and wind are given to every judgement, so open doors in rain or wind can be noticed. Forecast conditions are only used for rain when no rain sensor is set.",
+          "rain_sensor": "Optional. A live rain rate (e.g. a weather station). Any rain puts open doors, windows and gates up for review.",
+          "gust_sensor": "Optional. Live wind gusts. Gusts at or above the Windy gust setting put open doors, windows and gates up for review.",
           "announce_script": "Optional script with a 'message' field that speaks on your panels. House Watch also passes a 'speakers' list when it wants specific panels; a script that ignores it announces everywhere.",
           "tts_entity": "TTS entity for announcements when no script is set.",
           "speakers": "Media players House Watch can announce on. It picks the ones near the latest motion, and widens out if nobody acknowledges an alert.",
@@ -63,6 +67,8 @@
           "persons": "People",
           "alarm_panel": "Alarm panel",
           "weather": "Weather",
+          "rain_sensor": "Rain rate sensor",
+          "gust_sensor": "Wind gust sensor",
           "announce_script": "Announcement script",
           "tts_entity": "Text-to-speech",
           "speakers": "Speakers",
@@ -80,7 +86,9 @@
           "dark_entity": "On when it's dark outside. Falls back to the sun if empty.",
           "persons": "Who counts for home and away. Empty means all person entities.",
           "alarm_panel": "Optional. Armed away or night overrides presence.",
-          "weather": "Optional. Current conditions and wind are given to every judgement, so open doors in rain or wind can be noticed.",
+          "weather": "Optional. Current conditions and wind are given to every judgement, so open doors in rain or wind can be noticed. Forecast conditions are only used for rain when no rain sensor is set.",
+          "rain_sensor": "Optional. A live rain rate (e.g. a weather station). Any rain puts open doors, windows and gates up for review.",
+          "gust_sensor": "Optional. Live wind gusts. Gusts at or above the Windy gust setting put open doors, windows and gates up for review.",
           "announce_script": "Optional script with a 'message' field that speaks on your panels. House Watch also passes a 'speakers' list when it wants specific panels; a script that ignores it announces everywhere.",
           "tts_entity": "TTS entity for announcements when no script is set.",
           "speakers": "Media players House Watch can announce on. It picks the ones near the latest motion, and widens out if nobody acknowledges an alert.",
@@ -279,6 +287,9 @@
       },
       "escalate_after": {
         "name": "Escalate after"
+      },
+      "windy_gust": {
+        "name": "Windy gust"
       }
     },
     "select": {

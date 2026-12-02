@@ -371,7 +371,7 @@ async def test_weather_reaches_the_judgement(hass: HomeAssistant) -> None:
         },
     )
     entry = await _setup(hass, options={"weather": "weather.home"})
-    assert entry.runtime_data._context()["weather"] == "pouring, 11°C, wind 30 km/h, gusts 55 km/h"
+    assert entry.runtime_data._context()["weather"] == "forecast pouring, 11°C, gusts 55 km/h"
 
 
 async def test_open_doors_are_reviewed_when_it_rains(hass: HomeAssistant) -> None:
@@ -383,4 +383,21 @@ async def test_open_doors_are_reviewed_when_it_rains(hass: HomeAssistant) -> Non
     hass.states.async_set("weather.home", "pouring", {"wind_gust_speed": 10, "wind_speed_unit": "km/h"})
     assert "binary_sensor.back_door" in w._long_running()[1]
     hass.states.async_set("weather.home", "cloudy", {"wind_gust_speed": 70, "wind_speed_unit": "km/h"})
+    assert "binary_sensor.back_door" in w._long_running()[1]
+
+
+async def test_live_sensors_beat_the_forecast(hass: HomeAssistant) -> None:
+    hass.states.async_set("weather.home", "rainy", {})  # a daily forecast icon, not rain now
+    hass.states.async_set("sensor.rain_rate", "0.0", {"unit_of_measurement": "mm/h"})
+    hass.states.async_set("sensor.gust", "10", {"unit_of_measurement": "m/s"})  # 36 km/h
+    hass.states.async_set("binary_sensor.back_door", "on", {"device_class": "door"})
+    opts = {"weather": "weather.home", "rain_sensor": "sensor.rain_rate", "gust_sensor": "sensor.gust"}
+    entry = await _setup(hass, options=opts)
+    w = entry.runtime_data
+    assert w._wet_or_windy() is None
+    hass.states.async_set("sensor.rain_rate", "1.4", {"unit_of_measurement": "mm/h"})
+    assert w._wet_or_windy() == "raining 1.4 mm/h"
+    hass.states.async_set("sensor.rain_rate", "0.0", {"unit_of_measurement": "mm/h"})
+    hass.states.async_set("sensor.gust", "20", {"unit_of_measurement": "m/s"})  # 72 km/h
+    assert w._wet_or_windy() == "gusts 72 km/h"
     assert "binary_sensor.back_door" in w._long_running()[1]

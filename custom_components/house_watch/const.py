@@ -13,6 +13,8 @@ CONF_DARK_ENTITY: Final = "dark_entity"
 CONF_PERSONS: Final = "persons"
 CONF_ALARM_PANEL: Final = "alarm_panel"
 CONF_WEATHER: Final = "weather"
+CONF_RAIN_SENSOR: Final = "rain_sensor"
+CONF_GUST_SENSOR: Final = "gust_sensor"
 CONF_AI_TASK_ENTITY: Final = "ai_task_entity"
 CONF_TTS_ENTITY: Final = "tts_entity"
 CONF_SPEAKERS: Final = "speakers"
@@ -69,6 +71,7 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "stale_after": (15, 5, 120, 5, "s"),
     "long_running_minutes": (10, 1, 240, 1, "min"),
     "escalate_after": (3, 1, 30, 1, "min"),
+    "windy_gust": (60, 20, 150, 5, "km/h"),
 }
 
 # Switches: key -> default

@@ -35,6 +35,7 @@ from .const import (
     CONF_ANNOUNCE_SCRIPT,
     CONF_CAMERAS,
     CONF_DARK_ENTITY,
+    CONF_GUST_SENSOR,
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
     CONF_KNOWN_PLATES,
@@ -42,6 +43,7 @@ from .const import (
     CONF_PERSONA,
     CONF_PERSONS,
     CONF_QUIET_AREAS,
+    CONF_RAIN_SENSOR,
     CONF_SPEAKERS,
     CONF_TALKBACK_MESSAGE,
     CONF_TTS_ENTITY,
@@ -109,8 +111,8 @@ MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
 SINCE_VERSION = 2
-WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy", "windy", "windy-variant"}
-WINDY_GUST = {"km/h": 50, "mph": 31, "m/s": 14, "kn": 27}  # gusts that move doors
+WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy"}
+KMH_PER = {"km/h": 1.0, "mph": 1.609, "m/s": 3.6, "kn": 1.852, "ft/s": 1.097}
 STALE_EVENT_SECONDS = 120  # an event entity reporting an older event is replaying it
 NOVEL_SECONDS = 7 * 24 * 3600  # an entity created more recently than this is new to the house
 
@@ -341,32 +343,58 @@ class Watcher:
             ctx["weather"] = weather
         return ctx
 
-    def _wet_or_windy(self) -> str | None:
-        """The weather, when it's the kind that makes an open door matter."""
-        st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+    def _number(self, entity_id: str | None) -> tuple[float, str] | None:
+        st = self.hass.states.get(entity_id or "")
         if st is None:
             return None
-        gust = st.attributes.get("wind_gust_speed")
-        windy = isinstance(gust, (int, float)) and gust >= WINDY_GUST.get(st.attributes.get("wind_speed_unit"), 50)
-        if st.state in WET_CONDITIONS or windy:
-            return self._weather()
-        return None
+        try:
+            return float(st.state), str(st.attributes.get("unit_of_measurement") or "")
+        except ValueError:
+            return None
+
+    def _rain_now(self) -> str | None:
+        """'raining 2.1 mm/h' when it is raining now, else None."""
+        if self.options.get(CONF_RAIN_SENSOR):
+            rate = self._number(self.options.get(CONF_RAIN_SENSOR))
+            return f"raining {rate[0]:g} {rate[1]}".strip() if rate and rate[0] > 0 else None
+        st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+        return st.state.replace("-", " ") if st is not None and st.state in WET_CONDITIONS else None
+
+    def _gust_kmh(self) -> float | None:
+        gust = self._number(self.options.get(CONF_GUST_SENSOR))
+        if gust is None:
+            st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
+            value = st.attributes.get("wind_gust_speed") if st is not None else None
+            if not isinstance(value, (int, float)):
+                return None
+            gust = (float(value), str(st.attributes.get("wind_speed_unit") or ""))
+        return gust[0] * KMH_PER.get(gust[1], 1.0)
+
+    def _wet_or_windy(self) -> str | None:
+        """The weather, when it's the kind that makes an open door matter."""
+        parts = []
+        rain = self._rain_now()
+        if rain:
+            parts.append(rain)
+        gust = self._gust_kmh()
+        if gust is not None and gust >= self.tunables["windy_gust"]:
+            parts.append(f"gusts {gust:.0f} km/h")
+        return ", ".join(parts) or None
 
     def _weather(self) -> str | None:
-        """Current conditions in a few words, from the chosen weather entity."""
+        """Current weather in a few words, for prompts."""
+        parts = []
         st = self.hass.states.get(self.options.get(CONF_WEATHER) or "")
-        if st is None or st.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            return None
-        a = st.attributes
-        parts = [st.state.replace("-", " ")]
-        if a.get("temperature") is not None:
-            parts.append(f"{a['temperature']}{a.get('temperature_unit', '')}")
-        unit = a.get("wind_speed_unit", "")
-        if a.get("wind_speed") is not None:
-            parts.append(f"wind {a['wind_speed']} {unit}".strip())
-        if a.get("wind_gust_speed") is not None:
-            parts.append(f"gusts {a['wind_gust_speed']} {unit}".strip())
-        return ", ".join(parts)
+        if st is not None and st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            parts.append(f"forecast {st.state.replace('-', ' ')}")
+            if st.attributes.get("temperature") is not None:
+                parts.append(f"{st.attributes['temperature']}{st.attributes.get('temperature_unit', '')}")
+        if self.options.get(CONF_RAIN_SENSOR):
+            parts.append(self._rain_now() or "not raining now")
+        gust = self._gust_kmh()
+        if gust is not None:
+            parts.append(f"gusts {gust:.0f} km/h")
+        return ", ".join(parts) or None
 
     def _person_for_user(self, user_id: str) -> str | None:
         for st in self.hass.states.async_all("person"):
