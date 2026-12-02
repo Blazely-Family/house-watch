@@ -39,7 +39,7 @@
           "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
           "persona": "How headlines should sound. Alerts stay factual whatever this says.",
           "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
-          "known_plates": "One per line. Stored only in Home Assistant.",
+          "known_plates": "One vehicle per line, such as \"ABC123, ABC1Z3 = Sam's ute\". Put the camera's usual misreads before the = too. The name is optional. Stored only in Home Assistant.",
           "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
           "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
           "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."
@@ -96,7 +96,7 @@
           "ignore_label": "Entities with this label are never watched. Use only for genuine noise.",
           "persona": "How headlines should sound. Alerts stay factual whatever this says.",
           "house_notes": "Plain-language facts about the household that help judgement (routines, pets, what's normal). Stored only in Home Assistant.",
-          "known_plates": "One per line. Stored only in Home Assistant.",
+          "known_plates": "One vehicle per line, such as \"ABC123, ABC1Z3 = Sam's ute\". Put the camera's usual misreads before the = too. The name is optional. Stored only in Home Assistant.",
           "quiet_areas": "Areas (such as bedrooms) whose speakers stay quiet unless an alert goes unacknowledged at night.",
           "cameras": "Outdoor cameras only. When someone or a vehicle turns up at night or while you're away, House Watch looks through the nearest one to describe it. Never choose indoor or bedroom cameras.",
           "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default."

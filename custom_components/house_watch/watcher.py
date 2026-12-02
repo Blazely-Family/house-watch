@@ -517,6 +517,10 @@ class Watcher:
             colour = (new.attributes.get("attributes") or {}).get("color", {})
             if isinstance(colour, dict) and colour.get("val"):
                 attrs["colour"] = colour["val"]
+            if attrs.get("license_plate"):
+                owner = self._known_plates().get(_norm_plate(attrs["license_plate"]))
+                if owner:
+                    attrs["vehicle_of"] = owner
             value = str(new.attributes.get("event_type") or "event")
 
         obs = Observation(
@@ -583,6 +587,10 @@ class Watcher:
             obs, [f"value {value:g} is {z:+.1f} standard deviations from normal for this hour"], Evidence()
         )
 
+    def _known_plates(self) -> dict[str, str]:
+        """Known plates, each mapped to whose vehicle it is ('' when unnamed)."""
+        return parse_known_plates(str(self.options.get(CONF_KNOWN_PLATES, "")))
+
     def _assess(self, obs: Observation, rarity: float | None, novel: bool) -> tuple[list[str], Evidence]:
         """Why this observation might matter. Empty list = routine."""
         reasons: list[str] = []
@@ -602,12 +610,8 @@ class Watcher:
             reasons.append("activity detected while everyone is away")
         plate = obs.attrs.get("license_plate")
         if plate:
-            norm = "".join(ch for ch in str(plate).upper() if ch.isalnum())
-            known = {
-                "".join(ch for ch in p.upper() if ch.isalnum())
-                for p in str(self.options.get(CONF_KNOWN_PLATES, "")).replace(",", "\n").splitlines()
-                if p.strip()
-            }
+            norm = _norm_plate(plate)
+            known = self._known_plates()
             seen = self.plates.get(norm, 0)
             self.plates[norm] = seen + 1
             times = self.plate_seen.get(norm, [])
@@ -1855,6 +1859,29 @@ def _history_point(s: Any) -> tuple[float, str]:
     ts = s.get("last_changed")
     ts = ts.timestamp() if isinstance(ts, datetime) else dt_util.parse_datetime(str(ts)).timestamp()
     return ts, str(s.get("state"))
+
+
+def _norm_plate(plate: Any) -> str:
+    """Upper-case a plate and drop spaces and punctuation."""
+    return "".join(ch for ch in str(plate).upper() if ch.isalnum())
+
+
+def parse_known_plates(text: str) -> dict[str, str]:
+    """Read the Known plates option.
+
+    One vehicle per line: ``ABC123, ABC1Z3 = Name``. Every plate before the
+    ``=`` (commas between them) belongs to that name, so a camera's usual
+    misreads can sit next to the real plate. A line without ``=`` is a list
+    of plates with no name.
+    """
+    known: dict[str, str] = {}
+    for line in text.splitlines():
+        plates, _, name = line.partition("=")
+        for plate in plates.split(","):
+            norm = _norm_plate(plate)
+            if norm:
+                known[norm] = name.strip()
+    return known
 
 
 def _stale_event(state: str, now: float) -> bool:

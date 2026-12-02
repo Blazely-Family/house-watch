@@ -88,9 +88,10 @@ One **House Watch** device holds everything:
 2. Add an AI Task to your LLM integration (for Ollama: the integration's *Add AI Task* option) and pick it in House Watch's settings. Use a vision-capable model if you want camera descriptions.
 3. In **House notes**, describe anything Home Assistant can't know: which camera watches which door, which cameras are next to each other, routines. The model reads these before every judgement.
 4. Optionally set a weather entity plus live rain-rate and wind-gust sensors (the weather goes to every judgement, and any open door, window or gate is reviewed while it rains or gusts pass the *Windy gust* setting), a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
-5. Add any *always tell me* rules from the integration page.
-6. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
-7. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
+5. In **Known plates**, list your household's and regular visitors' vehicles, one per line, such as `ABC123, ABC1Z3 = Sam's ute`. Put a camera's usual misreads before the `=` with the real plate; the name is optional. Known vehicles are never news on their own, and the name is used in headlines and chat instead of "unfamiliar car". Matching is exact (ignoring spaces and punctuation), so a stranger's plate one character off is never mistaken for yours.
+6. Add any *always tell me* rules from the integration page.
+7. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
+8. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
 House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 

@@ -572,3 +572,34 @@ async def test_derived_helpers_and_labelled_devices_are_skipped(hass: HomeAssist
     assert w._info(avg.entity_id, hass.states.get(avg.entity_id)).excluded
     assert w._info(phase.entity_id, hass.states.get(phase.entity_id)).excluded
     assert not w._info(plain.entity_id, hass.states.get(plain.entity_id)).excluded
+
+
+async def test_known_plates_take_misreads_and_names(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.models import Observation
+    from custom_components.house_watch.watcher import parse_known_plates
+
+    known = parse_known_plates("ABC123, abc-1z3 = Sam's ute\nXYZ789\nQRS1, QRS2")
+    assert known == {"ABC123": "Sam's ute", "ABC1Z3": "Sam's ute", "XYZ789": "", "QRS1": "", "QRS2": ""}
+
+    entry = await _setup(hass, options={"known_plates": "ABC123, ABC1Z3 = Sam's ute"})
+    w = entry.runtime_data
+    obs = Observation(
+        ts=time.time(),
+        entity_id="event.v",
+        domain="event",
+        name="V",
+        old=None,
+        new="detected",
+        attrs={"license_plate": "ABC 1Z3"},
+    )
+    assert not [r for r in w._assess(obs, None, False)[0] if "plate" in r]
+
+    hass.states.async_set("event.drive_vehicle", "unknown")
+    await hass.async_block_till_done()
+    hass.states.async_set(
+        "event.drive_vehicle", dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "ABC1Z3"}
+    )
+    await hass.async_block_till_done()
+    seen = [o for o in w.timeline if o.entity_id == "event.drive_vehicle"]
+    assert seen and seen[-1].attrs["vehicle_of"] == "Sam's ute"
+    assert "vehicle_of=Sam's ute" in seen[-1].short()
