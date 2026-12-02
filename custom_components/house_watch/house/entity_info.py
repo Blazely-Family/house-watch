@@ -41,7 +41,7 @@ def look_up(hass: HomeAssistant, entity_id: str, state: State, ignore_label: str
     """Registry facts for one entity. Entities without a registry entry are watched, with no area."""
     entry = er.async_get(hass).async_get(entity_id)
     excluded = False
-    area_id = device_id = None
+    area_id = device_id = parent_device_id = None
     if entry is not None:
         excluded = (
             entry.platform == DOMAIN
@@ -53,6 +53,7 @@ def look_up(hass: HomeAssistant, entity_id: str, state: State, ignore_label: str
         area_id = entry.area_id
         device = dr.async_get(hass).async_get(device_id) if device_id else None
         if device is not None:
+            parent_device_id = device.via_device_id
             excluded = excluded or ignore_label in device.labels
             if area_id is None:
                 area_id = device.area_id  # the entity follows its device's area
@@ -67,4 +68,5 @@ def look_up(hass: HomeAssistant, entity_id: str, state: State, ignore_label: str
         area_id=area_id,
         area_name=area_name,
         device_id=device_id,
+        parent_device_id=parent_device_id,
     )

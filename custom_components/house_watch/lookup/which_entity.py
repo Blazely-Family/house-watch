@@ -11,9 +11,12 @@ of single-entity history because their state is only a timestamp.
 
 A name often fits an appliance's relay or plug rather than its meter (the
 switch is "Water heater", the meter "Water heater power"). When everything
-the name fits sits on one device, and that device has exactly one meter
-picked in Configure, the meter is what was meant: it is the entity House
-Watch has learned starts, stops and run lengths for.
+the name fits sits on one device, and exactly one meter picked in Configure
+belongs to that appliance, the meter is what was meant: it is the entity
+House Watch has learned starts, stops and run lengths for. A meter belongs
+to the appliance when it is on the same device, or on a device that hangs
+off it (some meters put each channel on its own sub-device) and its own
+name fits what was asked for.
 """
 
 from __future__ import annotations
@@ -48,16 +51,21 @@ def watched_entities(house: House, *, events: bool = False) -> list[State]:
     return [st for st in house.hass.states.async_all() if can_look_up(house, st, events=events)]
 
 
-def picked_meter_meant(house: House, matches: list[State], watched: list[State]) -> str | None:
-    """The one picked meter on the device every match sits on, or None."""
+def picked_meter_meant(house: House, want: str, matches: list[State], watched: list[State]) -> str | None:
+    """The one picked meter on the appliance every match sits on, or None."""
     devices = {house.info(s.entity_id, s).device_id for s in matches}
     if len(devices) != 1 or None in devices:
         return None
-    meters = [
-        s.entity_id
-        for s in watched
-        if house.power_role(s.entity_id) and house.info(s.entity_id, s).device_id in devices
-    ]
+    device = devices.pop()
+    meters = []
+    for s in watched:
+        if not house.power_role(s.entity_id):
+            continue
+        info = house.info(s.entity_id, s)
+        on_it = info.device_id == device
+        under_it = info.parent_device_id == device and want in s.name.lower()
+        if on_it or under_it:
+            meters.append(s.entity_id)
     return meters[0] if len(meters) == 1 else None
 
 
@@ -76,11 +84,12 @@ def which_entity(house: House, text: str) -> str | dict[str, Any]:
     matches = exact or [s for s in watched if want in s.name.lower()]
     if not matches:
         return {"error": f"Nothing House Watch watches is called '{text}'."}
-    meter = picked_meter_meant(house, matches, watched)
+    meter = picked_meter_meant(house, want, matches, watched)
     if meter is not None:
         return meter
     if len(matches) == 1:
         return matches[0].entity_id
+    matches.sort(key=lambda s: not house.power_role(s.entity_id))  # picked meters first: the likeliest meaning
     return {
         "error": f"'{text}' fits more than one thing. Ask again with one of these entity ids.",
         "did_you_mean": [{"entity_id": s.entity_id, "name": s.name} for s in matches[:MAX_SUGGESTIONS]],
