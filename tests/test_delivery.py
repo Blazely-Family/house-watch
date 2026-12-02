@@ -335,3 +335,24 @@ async def test_chat_says_shadow_findings_were_not_sent_and_names_people(hass: Ho
     assert any("binary_sensor" not in c["what"] and "on" in c["what"] for c in activity["changes"])
     await _call(api, llm.ToolInput("house_watch_add_guidance", {"text": "Shed door is fine", "confirmed": True}))
     assert w.guidance[0]["by"] == hass_admin_user.name
+
+
+async def test_restored_and_stale_events_are_not_activity(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    old = (dt_util.utcnow() - timedelta(hours=2)).isoformat()
+    # Restored at startup (no old state): ignored.
+    hass.states.async_set("event.gate_vehicle", old, {"event_type": "detected", "license_plate": "ABC123"})
+    # Comes back after an outage with the same old event: ignored.
+    hass.states.async_set("event.gate_vehicle", "unavailable")
+    hass.states.async_set("event.gate_vehicle", old, {"event_type": "detected", "license_plate": "ABC123"})
+    # A sensor restored at startup: ignored.
+    hass.states.async_set("sensor.ams_temperature", "21.2", {"device_class": "temperature"})
+    await hass.async_block_till_done()
+    assert not [o for o in w.timeline if o.entity_id in ("event.gate_vehicle", "sensor.ams_temperature")]
+    # A fresh event is seen.
+    hass.states.async_set(
+        "event.gate_vehicle", dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "ABC123"}
+    )
+    await hass.async_block_till_done()
+    assert [o for o in w.timeline if o.entity_id == "event.gate_vehicle"]
