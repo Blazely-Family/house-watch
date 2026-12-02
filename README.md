@@ -87,7 +87,7 @@ One **House Watch** device holds everything:
 1. Install through HACS as a custom repository, restart, and add **House Watch**.
 2. Add an AI Task to your LLM integration (for Ollama: the integration's *Add AI Task* option) and pick it in House Watch's settings. Use a vision-capable model if you want camera descriptions.
 3. In **House notes**, describe anything Home Assistant can't know: which camera watches which door, which cameras are next to each other, routines. The model reads these before every judgement.
-4. Optionally set a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
+4. Optionally set a weather entity (conditions and wind go to every judgement, and any open door, window or gate is reviewed when it turns wet or gusty), a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
 5. Add any *always tell me* rules from the integration page.
 6. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
 7. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
