@@ -156,16 +156,21 @@ class Status(_Base):
 class RecentActivity(_Base):
     name = "house_watch_activity"
     description = (
-        "List what changed state in the house recently (doors, locks, lights, motion, devices), "
-        "newest first, whether or not House Watch thought it mattered. Covers the last 2 hours at most."
+        "List what changed state in the house recently (doors, locks, covers, lights, motion, camera "
+        "detections), newest first, whether or not House Watch thought it mattered. Covers the last 2 hours "
+        "at most. Numeric readings such as power or temperature are left out unless include_readings is true."
     )
     parameters = vol.Schema(
-        {vol.Optional("minutes", default=30): vol.All(vol.Coerce(float), vol.Range(min=1, max=120))}
+        {
+            vol.Optional("minutes", default=30): vol.All(vol.Coerce(float), vol.Range(min=1, max=120)),
+            vol.Optional("include_readings", default=False): bool,
+        }
     )
 
     async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
-        items = self.watcher.recent_activity(tool_input.tool_args.get("minutes", 30))
-        return {"changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in items[:40]]}
+        args = tool_input.tool_args
+        items = self.watcher.recent_activity(args.get("minutes", 30), readings=args.get("include_readings", False))
+        return {"changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in items[:60]]}
 
 
 class AddGuidance(_Base):

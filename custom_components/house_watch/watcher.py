@@ -6,6 +6,7 @@ import asyncio
 import bisect
 import contextlib
 import logging
+import os
 import time
 import uuid
 from collections import deque
@@ -111,6 +112,12 @@ MAX_CHANGES = 30
 WORKERS = 2  # matches OLLAMA_NUM_PARALLEL=2: vision and triage don't wait on each other
 ALWAYS_ON_SECONDS = 7 * 24 * 3600  # held this long and never seen otherwise: its normal state
 SINCE_VERSION = 2
+PLATE_VISIT_SECONDS = 15 * 60  # sightings this close together are one visit
+PLATE_MEMORY = 60
+FAMILIAR_PLATE_DAYS = 3  # a plate seen on this many days is a regular
+NUMERIC_MIN_CHANGE = 0.2  # and the value must be at least 20% away from the hour's normal
+SNAP_FOLDER = "house_watch"
+SNAP_KEEP = 40
 WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy"}
 KMH_PER = {"km/h": 1.0, "mph": 1.609, "m/s": 3.6, "kn": 1.852, "ft/s": 1.097}
 STALE_EVENT_SECONDS = 120  # an event entity reporting an older event is replaying it
@@ -150,6 +157,8 @@ class Watcher:
         self.records: deque[Finding] = deque(maxlen=MAX_RECORDS)
         self.suppressed: dict[str, float] = {}  # dedupe_key -> until (0 = forever)
         self.plates: dict[str, int] = {}
+        self.plate_seen: dict[str, list[float]] = {}  # plate -> recent sighting times
+        self._snaps: dict[str, tuple[float, str]] = {}  # camera -> (when, media id) of an early snapshot
         self.timeline: deque[Observation] = deque()
         self.switches: dict[str, bool] = dict(SWITCHES)
         self.tunables: dict[str, float] = {k: v[0] for k, v in TUNABLES.items()}
@@ -218,6 +227,7 @@ class Watcher:
             self.records.append(Finding.from_dict(rec))
         self.suppressed = dict(data.get("suppressed", {}))
         self.plates = dict(data.get("plates", {}))
+        self.plate_seen = {k: list(v) for k, v in data.get("plate_seen", {}).items()}
         self.bank = PhraseBank.from_dict(data.get("bank"))
         self._fired = {k: list(v) for k, v in data.get("fired", {}).items()}
         self.guidance = list(data.get("guidance", []))
@@ -273,6 +283,7 @@ class Watcher:
             "records": [r.as_dict() for r in self.records],
             "suppressed": self.suppressed,
             "plates": self.plates,
+            "plate_seen": self.plate_seen,
             "bank": self.bank.to_dict(),
             "fired": self._fired,
             "guidance": self.guidance,
@@ -538,9 +549,12 @@ class Watcher:
         except ValueError:
             return
         z = self.baseline.value_zscore(obs.entity_id, value, now_dt)
+        mean = self.baseline.value_mean(obs.entity_id, now_dt)
         self.baseline.add_value(obs.entity_id, value, now_dt)
-        if z is None or abs(z) < 4:
+        if z is None or abs(z) < 4 or mean is None:
             return
+        if abs(value - mean) < max(abs(mean) * NUMERIC_MIN_CHANGE, 1.0):
+            return  # a steady sensor ticking by one unit isn't news
         last = self._zscore_flagged.get(obs.entity_id, 0)
         if obs.ts - last < 3600:
             return
@@ -576,8 +590,12 @@ class Watcher:
             }
             seen = self.plates.get(norm, 0)
             self.plates[norm] = seen + 1
-            if norm not in known:
-                reasons.append(f"vehicle plate not on the known list (seen {seen} times before)")
+            times = self.plate_seen.get(norm, [])
+            this_visit = bool(times) and obs.ts - times[-1] < PLATE_VISIT_SECONDS
+            days = {dt_util.as_local(dt_util.utc_from_timestamp(t)).date() for t in times}
+            self.plate_seen[norm] = [*times, obs.ts][-PLATE_MEMORY:]
+            if norm not in known and not this_visit and len(days) < FAMILIAR_PLATE_DAYS:
+                reasons.append(f"vehicle plate not on the known list (seen on {len(days)} earlier days)")
         return reasons, evidence
 
     # ------------------------------------------------------------------
@@ -653,6 +671,10 @@ class Watcher:
 
     def _queue_candidate(self, obs: Observation, reasons: list[str], evidence: Evidence) -> None:
         self._pending.append((obs, reasons, evidence))
+        for cam, _kind in self._looks_for([(obs, reasons, evidence)]):
+            last = self._snaps.get(cam)
+            if last is None or obs.ts - last[0] > 15:
+                self.hass.async_create_task(self._snap(cam), eager_start=True)
         if self._flush_unsub is None:
             self._flush_unsub = async_call_later(self.hass, COALESCE_SECONDS, self._flush)
 
@@ -748,13 +770,15 @@ class Watcher:
             return False
         return (dt_util.utcnow() - created).total_seconds() < NOVEL_SECONDS
 
-    def recent_activity(self, minutes: float) -> list[dict[str, Any]]:
-        """What changed recently, newest first."""
+    def recent_activity(self, minutes: float, *, readings: bool = False) -> list[dict[str, Any]]:
+        """What changed recently, newest first. Numeric readings only if asked."""
         cutoff = time.time() - minutes * 60
         out = []
         for obs in reversed(self.timeline):
             if obs.ts < cutoff:
                 break
+            if obs.domain == "sensor" and not readings:
+                continue
             out.append({"ts": obs.ts, "entity_id": obs.entity_id, "what": obs.short()})
         return out
 
@@ -903,16 +927,36 @@ class Watcher:
         self.last_llm_latency = round(time.monotonic() - started, 2)
         return (resp or {}).get("data")
 
+    async def _snap(self, camera: str) -> None:
+        """Keep a frame from the moment of detection; by the time the model looks, it may be gone."""
+        base = self.hass.config.media_dirs.get("local")
+        if not base or not self.hass.services.has_service("camera", "snapshot"):
+            return
+        now = time.time()
+        name = f"{camera.split('.', 1)[1]}-{int(now)}.jpg"
+        folder = os.path.join(base, SNAP_FOLDER)
+        try:
+            await self.hass.async_add_executor_job(_prepare_snap_folder, folder)
+            await self.hass.services.async_call(
+                "camera", "snapshot", {"entity_id": camera, "filename": os.path.join(folder, name)}, blocking=True
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("House Watch couldn't keep a snapshot from %s", camera, exc_info=True)
+            return
+        self._snaps[camera] = (now, f"media-source://media_source/local/{SNAP_FOLDER}/{name}")
+
     async def _look(self, camera: str, kind: str) -> dict[str, Any] | None:
         """One snapshot through one allowed camera, described by the VLM."""
         st = self.hass.states.get(camera)
         name = st.name if st else camera
         started = time.monotonic()
+        snap = self._snaps.get(camera)
+        media = snap[1] if snap and time.time() - snap[0] < 120 else f"media-source://camera/{camera}"
         answer = await self._ask(
             "House Watch look",
             vision_instructions(kind, name, {"time": dt_util.now().strftime("%H:%M"), "dark": self.dark}),
             struct=vision_structure(),
-            attachments=[{"media_content_id": f"media-source://camera/{camera}", "media_content_type": "image/jpeg"}],
+            attachments=[{"media_content_id": media, "media_content_type": "image/jpeg"}],
             timeout=VISION_TIMEOUT,
         )
         seen = validate_vision(answer)
@@ -1790,3 +1834,14 @@ def _stale_event(state: str, now: float) -> bool:
     """An event entity's state is when the event happened; old ones are replays."""
     when = dt_util.parse_datetime(state)
     return when is None or now - when.timestamp() > STALE_EVENT_SECONDS
+
+
+def _prepare_snap_folder(folder: str) -> None:
+    """Make the snapshot folder and keep only the newest few frames."""
+    os.makedirs(folder, exist_ok=True)
+    files = sorted(
+        (f for f in os.listdir(folder) if f.endswith(".jpg")), key=lambda f: os.path.getmtime(os.path.join(folder, f))
+    )
+    for f in files[:-SNAP_KEEP]:
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(folder, f))

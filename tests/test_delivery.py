@@ -401,3 +401,71 @@ async def test_live_sensors_beat_the_forecast(hass: HomeAssistant) -> None:
     hass.states.async_set("sensor.gust", "20", {"unit_of_measurement": "m/s"})  # 72 km/h
     assert w._wet_or_windy() == "gusts 72 km/h"
     assert "binary_sensor.back_door" in w._long_running()[1]
+
+
+async def test_vision_uses_the_frame_from_the_moment_of_detection(hass: HomeAssistant, tmp_path) -> None:
+    snaps = async_mock_service(hass, "camera", "snapshot")
+    hass.config.media_dirs = {"local": str(tmp_path)}
+    hass.states.async_set("ai_task.test", "ok")
+    reg = er.async_get(hass)
+    area = ar.async_get(hass).async_create("Drive")
+    reg.async_get_or_create("camera", "test", "drive", suggested_object_id="drive")
+    reg.async_update_entity("camera.drive", area_id=area.id)
+    hass.states.async_set("camera.drive", "idle")
+    plate = reg.async_get_or_create("event", "test", "drive_v", suggested_object_id="drive_vehicle")
+    reg.async_update_entity(plate.entity_id, area_id=area.id)
+    hass.states.async_set(plate.entity_id, "unknown")
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.test", "cameras": ["camera.drive"]})
+    w = entry.runtime_data
+    hass.states.async_set(
+        plate.entity_id, dt_util.utcnow().isoformat(), {"event_type": "detected", "license_plate": "XYZ123"}
+    )
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+    assert snaps and snaps[0].data["filename"].startswith(str(tmp_path))
+    media = w._snaps["camera.drive"][1]
+    assert media.startswith("media-source://media_source/local/house_watch/drive-")
+
+
+async def test_regular_plates_and_repeat_sightings_are_not_news(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.models import Observation
+
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    now = time.time()
+
+    def reasons(ts):
+        obs = Observation(
+            ts=ts,
+            entity_id="event.v",
+            domain="event",
+            name="V",
+            old=None,
+            new="detected",
+            attrs={"license_plate": "ABC123"},
+        )
+        return [r for r in w._assess(obs, None, False)[0] if "plate" in r]
+
+    assert reasons(now - 3 * 86400)  # first ever: news
+    assert not reasons(now - 3 * 86400 + 60)  # same visit
+    assert reasons(now - 2 * 86400)  # second day
+    assert reasons(now - 86400)  # third day
+    assert not reasons(now)  # seen on three earlier days: a regular
+
+
+async def test_tiny_changes_on_steady_sensors_are_not_flagged(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    now_dt = dt_util.now()
+    for i in range(40):
+        w.baseline.add_value("sensor.ams_humidity", 39 + (i % 2) * 0.1, now_dt)
+    hass.states.async_set("sensor.ams_humidity", "39", {"device_class": "humidity"})
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.ams_humidity", "38", {"device_class": "humidity"})
+    await hass.async_block_till_done()
+    assert not w._pending
+    hass.states.async_set("sensor.ams_humidity", "70", {"device_class": "humidity"})
+    await hass.async_block_till_done()
+    assert w._pending
+    assert all(i["entity_id"] != "sensor.ams_humidity" for i in w.recent_activity(5))
+    assert any(i["entity_id"] == "sensor.ams_humidity" for i in w.recent_activity(5, readings=True))

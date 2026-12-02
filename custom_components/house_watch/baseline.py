@@ -128,6 +128,11 @@ class Baseline:
             return None
         return values[min(len(values) - 1, int(len(values) * 0.9))]
 
+    def value_mean(self, entity_id: str, dt: datetime) -> float | None:
+        """This hour's usual value."""
+        stats = self.numeric.get(entity_id, {}).get(f"{dt.hour:02d}")
+        return stats.mean if stats is not None and stats.n else None
+
     def value_zscore(self, entity_id: str, value: float, dt: datetime) -> float | None:
         """How many standard deviations from this hour's normal."""
         stats = self.numeric.get(entity_id, {}).get(f"{dt.hour:02d}")
