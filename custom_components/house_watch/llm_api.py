@@ -1,0 +1,249 @@
+"""Ask House Watch why, and tell it what you want: an LLM API for Assist.
+
+Pick "House Watch" as an LLM API on a conversation agent (an Ollama agent
+works) and you can type questions such as "why did you announce the side
+door?" or "the back gate opening at 7 am on weekdays is normal, stop
+telling me". The tools only read House Watch's own records and change House
+Watch's own guidance and snoozes; nothing here can control a device.
+
+Changes need two calls: the first returns a preview for the person to
+confirm, the second (with confirmed=true) applies it. Only Home Assistant
+administrators can change anything; everyone else can ask.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import voluptuous as vol
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import llm
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN, NAME
+
+if TYPE_CHECKING:
+    from .watcher import Watcher
+
+RULE_SNOOZE_MAX_HOURS = 24
+
+API_PROMPT = """\
+You are the voice of House Watch, which watches this home's sensors and
+cameras and decides what to tell the household. Use the House Watch tools
+to answer questions about what it noticed, said or skipped, and why. Answer
+from the records only; if a record doesn't say, say you don't know.
+When someone asks it to stop, change or remember something, first call the
+tool without confirmed to get a preview, tell them exactly what will change,
+and only call again with confirmed=true after they say yes. Prefer the
+narrowest change that does what they asked. You cannot control devices.
+"""
+
+
+def _local(ts: float) -> str:
+    return dt_util.as_local(dt_util.utc_from_timestamp(ts)).strftime("%a %d %b %H:%M")
+
+
+async def _can_change(hass: HomeAssistant, llm_context: llm.LLMContext) -> bool:
+    ctx = llm_context.context
+    if ctx is None or not ctx.user_id:
+        return False
+    user = await hass.auth.async_get_user(ctx.user_id)
+    return bool(user and user.is_active and user.is_admin)
+
+
+def _user_name(llm_context: llm.LLMContext) -> str | None:
+    ctx = llm_context.context
+    return ctx.user_id if ctx else None
+
+
+class _Base(llm.Tool):
+    def __init__(self, watcher: Watcher) -> None:
+        self.watcher = watcher
+
+
+class RecentFindings(_Base):
+    name = "house_watch_recent"
+    description = (
+        "List what House Watch noticed recently: alerts, advisories, things it only logged and "
+        "things it chose to ignore, with where each was delivered."
+    )
+    parameters = vol.Schema(
+        {
+            vol.Optional("hours", default=24): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=720)),
+            vol.Optional("include_quiet", default=False): bool,
+        }
+    )
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        args = tool_input.tool_args
+        since = dt_util.utcnow().timestamp() - args.get("hours", 24) * 3600
+        out = []
+        for rec in self.watcher.records:
+            if rec.ts < since:
+                continue
+            if not args.get("include_quiet") and rec.severity in ("ignore", "log") and not rec.delivery.get("advisory"):
+                continue
+            out.append(
+                {
+                    "id": rec.id,
+                    "when": _local(rec.ts),
+                    "severity": rec.severity,
+                    "said": rec.headline,
+                    "delivered": rec.delivery.get("reason"),
+                    "shadow": rec.shadow,
+                    "feedback": rec.feedback,
+                }
+            )
+        return {"findings": out[-30:], "profile_now": self.watcher.profile}
+
+
+class ExplainFinding(_Base):
+    name = "house_watch_explain"
+    description = (
+        "Explain one finding in full: why it was raised, the evidence, the profile, how rare it was, "
+        "who it was sent to and why. Without an id, explains the most recent one."
+    )
+    parameters = vol.Schema({vol.Optional("finding_id"): str})
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        rec = self.watcher.find(tool_input.tool_args.get("finding_id"))
+        if rec is None:
+            return {"error": "No such finding."}
+        data = rec.as_dict()
+        data["when"] = _local(rec.ts)
+        data.pop("ts", None)
+        data["silenced"] = self.watcher.is_suppressed(rec.dedupe_key)
+        return data
+
+
+class Status(_Base):
+    name = "house_watch_status"
+    description = "House Watch's current profile, health, open advisories, guidance and snoozes."
+    parameters = vol.Schema({})
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        state, checks = self.watcher.health()
+        return {
+            "profile": self.watcher.profile,
+            "health": state,
+            "checks": checks,
+            "open_advisories": [r.headline for r in self.watcher.open_advisories()],
+            "guidance": self.watcher.guidance,
+            "silenced": {k: ("forever" if v == 0 else _local(v)) for k, v in self.watcher.suppressed.items()},
+            "switches": self.watcher.switches,
+        }
+
+
+class AddGuidance(_Base):
+    name = "house_watch_add_guidance"
+    description = (
+        "Remember a standing instruction from the household, such as 'the side gate opening on "
+        "weekday mornings is the school run' or 'tell me sooner about the freezer'. House Watch "
+        "reads these before every judgement. Call without confirmed for a preview first."
+    )
+    parameters = vol.Schema({vol.Required("text"): str, vol.Optional("confirmed", default=False): bool})
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        text = " ".join(str(tool_input.tool_args["text"]).split())[:300]
+        if not text:
+            return {"error": "Nothing to remember."}
+        if not await _can_change(hass, llm_context):
+            return {"error": "Only a Home Assistant administrator can change House Watch."}
+        if not tool_input.tool_args.get("confirmed"):
+            return {"needs_confirmation": True, "will_remember": text}
+        item = self.watcher.add_guidance(text, by=_user_name(llm_context))
+        return {"done": True, "guidance": item}
+
+
+class RemoveGuidance(_Base):
+    name = "house_watch_remove_guidance"
+    description = "Forget one standing instruction by its id. Call without confirmed for a preview first."
+    parameters = vol.Schema({vol.Required("guidance_id"): str, vol.Optional("confirmed", default=False): bool})
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        gid = tool_input.tool_args["guidance_id"]
+        item = next((g for g in self.watcher.guidance if g["id"] == gid), None)
+        if item is None:
+            return {"error": "No such guidance."}
+        if not await _can_change(hass, llm_context):
+            return {"error": "Only a Home Assistant administrator can change House Watch."}
+        if not tool_input.tool_args.get("confirmed"):
+            return {"needs_confirmation": True, "will_forget": item["text"]}
+        self.watcher.remove_guidance(gid, by=_user_name(llm_context))
+        return {"done": True}
+
+
+class Silence(_Base):
+    name = "house_watch_silence"
+    description = (
+        "Stop House Watch raising one situation again, for some hours or for good (hours=0). Give the "
+        "finding id it raised. Always-tell-me rules can only be paused for up to 24 hours here. Call "
+        "without confirmed for a preview first."
+    )
+    parameters = vol.Schema(
+        {
+            vol.Required("finding_id"): str,
+            vol.Optional("hours", default=0): vol.All(vol.Coerce(float), vol.Range(min=0, max=24 * 365)),
+            vol.Optional("confirmed", default=False): bool,
+        }
+    )
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        rec = self.watcher.find(tool_input.tool_args["finding_id"])
+        if rec is None:
+            return {"error": "No such finding."}
+        hours = float(tool_input.tool_args.get("hours", 0))
+        if rec.dedupe_key.startswith("rule:") and (hours <= 0 or hours > RULE_SNOOZE_MAX_HOURS):
+            hours = RULE_SNOOZE_MAX_HOURS
+            note = "This is an always-tell-me rule, so it can only be paused for 24 hours here; edit the rule in Configure to change it for good."
+        else:
+            note = None
+        if not await _can_change(hass, llm_context):
+            return {"error": "Only a Home Assistant administrator can change House Watch."}
+        preview = {
+            "situation": rec.headline,
+            "key": rec.dedupe_key,
+            "for": "for good" if hours <= 0 else f"{hours:g} hours",
+        }
+        if note:
+            preview["note"] = note
+        if not tool_input.tool_args.get("confirmed"):
+            return {"needs_confirmation": True, **preview}
+        self.watcher.snooze(rec.dedupe_key, hours, by=_user_name(llm_context))
+        return {"done": True, **preview}
+
+
+class Undo(_Base):
+    name = "house_watch_undo"
+    description = "Undo the last change made to House Watch by chat. Call without confirmed for a preview first."
+    parameters = vol.Schema({vol.Optional("confirmed", default=False): bool})
+
+    async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
+        last = self.watcher.last_change()
+        if last is None:
+            return {"error": "Nothing to undo."}
+        if not await _can_change(hass, llm_context):
+            return {"error": "Only a Home Assistant administrator can change House Watch."}
+        if not tool_input.tool_args.get("confirmed"):
+            return {"needs_confirmation": True, "will_undo": last["summary"]}
+        return {"done": True, "undone": self.watcher.undo_last_change()}
+
+
+class HouseWatchAPI(llm.API):
+    """The House Watch LLM API."""
+
+    def __init__(self, hass: HomeAssistant, watcher: Watcher) -> None:
+        super().__init__(hass=hass, id=DOMAIN, name=NAME)
+        self.watcher = watcher
+
+    async def async_get_api_instance(self, llm_context: llm.LLMContext) -> llm.APIInstance:
+        tools: list[llm.Tool] = [
+            RecentFindings(self.watcher),
+            ExplainFinding(self.watcher),
+            Status(self.watcher),
+            AddGuidance(self.watcher),
+            RemoveGuidance(self.watcher),
+            Silence(self.watcher),
+            Undo(self.watcher),
+        ]
+        return llm.APIInstance(api=self, api_prompt=API_PROMPT, llm_context=llm_context, tools=tools)
