@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from .watcher import Watcher
 
 RULE_SNOOZE_MAX_HOURS = 24
+ACTIVITY_PAGE = 40
 
 API_PROMPT = """\
 You are the voice of House Watch, which watches this home's sensors and
@@ -166,19 +167,31 @@ class RecentActivity(_Base):
     description = (
         "List what changed state in the house recently (doors, locks, covers, lights, motion, camera "
         "detections), newest first, whether or not House Watch thought it mattered. Covers the last 2 hours "
-        "at most. Numeric readings such as power or temperature are left out unless include_readings is true."
+        "at most. Numeric readings such as power or temperature are left out unless include_readings is true. "
+        "Results come in pages; if 'more' is above 0, say so and call again with the given next_offset."
     )
     parameters = vol.Schema(
         {
             vol.Optional("minutes", default=30): vol.All(vol.Coerce(float), vol.Range(min=1, max=120)),
             vol.Optional("include_readings", default=False): bool,
+            vol.Optional("offset", default=0): vol.All(vol.Coerce(int), vol.Range(min=0)),
         }
     )
 
     async def async_call(self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext) -> Any:
         args = tool_input.tool_args
         items = self.watcher.recent_activity(args.get("minutes", 30), readings=args.get("include_readings", False))
-        return {"changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in items[:60]]}
+        offset = args.get("offset", 0)
+        page = items[offset : offset + ACTIVITY_PAGE]
+        more = max(0, len(items) - offset - len(page))
+        out: dict[str, Any] = {
+            "total": len(items),
+            "changes": [{"when": _local(i["ts"]), "what": i["what"]} for i in page],
+            "more": more,
+        }
+        if more:
+            out["next_offset"] = offset + len(page)
+        return out
 
 
 class AddGuidance(_Base):

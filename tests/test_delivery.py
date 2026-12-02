@@ -499,3 +499,56 @@ async def test_chat_knows_who_it_is_talking_to_and_what_triggered_findings(
     assert f"You are talking to {hass_admin_user.name}." in api.api_prompt
     recent = await _call(api, llm.ToolInput("house_watch_recent", {}))
     assert "sensor.ams_humidity" in recent["findings"][-1]["triggered_by"][0]
+
+
+async def test_busy_bursts_are_split_not_truncated_and_activity_pages(hass: HomeAssistant, hass_admin_user) -> None:
+    from custom_components.house_watch.models import Evidence, Observation
+
+    hass.states.async_set("ai_task.test", "ok")
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.test"})
+    w = entry.runtime_data
+    for i in range(50):
+        obs = Observation(
+            ts=time.time(), entity_id=f"binary_sensor.d{i}", domain="binary_sensor", name=f"D{i}", old="off", new="on"
+        )
+        w._pending.append((obs, ["rare"], Evidence()))
+        w.timeline.append(obs)
+    w._flush(None)
+    jobs = [w._queue.get_nowait() for _ in range(w._queue.qsize())]
+    assert sum(len(j.items) for j in jobs) == 50 and len(jobs) == 5
+    ctx = llm.LLMContext(
+        platform="test", context=Context(user_id=hass_admin_user.id), language="en", assistant=None, device_id=None
+    )
+    api = await llm.async_get_api(hass, DOMAIN, ctx)
+    first = await _call(api, llm.ToolInput("house_watch_activity", {}))
+    assert first["total"] == 50 and len(first["changes"]) == 40 and first["more"] == 10
+    nxt = await _call(api, llm.ToolInput("house_watch_activity", {"offset": first["next_offset"]}))
+    assert len(nxt["changes"]) == 10 and nxt["more"] == 0
+
+
+async def test_late_judgements_are_not_spoken(hass: HomeAssistant) -> None:
+    from custom_components.house_watch.models import Finding
+
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    w.switches["shadow_mode"] = False
+    w.switches["speak"] = True
+
+    def finding(key):
+        return Finding(
+            id=key,
+            ts=time.time(),
+            source="triage",
+            severity="alert",
+            headline="h",
+            reason="r",
+            dedupe_key=key,
+            profile="home",
+        )
+
+    late = finding("late")
+    w._emit(late, from_llm=True, late=True)
+    assert late.delivery["panels"] is False and late.delivery["phones"] and "not spoken" in late.delivery["reason"]
+    on_time = finding("on_time")
+    w._emit(on_time, from_llm=True)
+    assert on_time.delivery["panels"] is True

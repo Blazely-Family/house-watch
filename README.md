@@ -71,7 +71,7 @@ One **House Watch** device holds everything:
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
 - Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back.
-- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, stale request limit, long-running threshold, escalate after.
+- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, escalate after, windy gust.
 - Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services

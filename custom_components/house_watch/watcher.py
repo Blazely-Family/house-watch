@@ -116,6 +116,7 @@ PLATE_VISIT_SECONDS = 15 * 60  # sightings this close together are one visit
 PLATE_MEMORY = 60
 FAMILIAR_PLATE_DAYS = 3  # a plate seen on this many days is a regular
 NUMERIC_MIN_CHANGE = 0.2  # and the value must be at least 20% away from the hour's normal
+BATCH_SIZE = 12
 SNAP_FOLDER = "house_watch"
 SNAP_KEEP = 40
 WET_CONDITIONS = {"rainy", "pouring", "lightning-rainy", "hail", "snowy", "snowy-rainy"}
@@ -681,14 +682,16 @@ class Watcher:
     @callback
     def _flush(self, _now: datetime) -> None:
         self._flush_unsub = None
-        items, self._pending = self._pending, []
-        if not items:
-            return
-        items = items[:12]
-        urgent = any(is_presence(o) or "license_plate" in o.attrs or "away" in " ".join(r) for o, r, _ in items)
-        looks = self._looks_for(items)
-        priority = 0 if looks else (1 if urgent else 3)
-        self._queue.put_nowait(_Job(priority=priority, created=time.time(), kind="triage", items=items, looks=looks))
+        pending, self._pending = self._pending, []
+        # A busy burst becomes several judgements, never a truncated one.
+        for start in range(0, len(pending), BATCH_SIZE):
+            items = pending[start : start + BATCH_SIZE]
+            urgent = any(is_presence(o) or "license_plate" in o.attrs or "away" in " ".join(r) for o, r, _ in items)
+            looks = self._looks_for(items)
+            priority = 0 if looks else (1 if urgent else 3)
+            self._queue.put_nowait(
+                _Job(priority=priority, created=time.time(), kind="triage", items=items, looks=looks)
+            )
         self.notify_entities()
 
     def _cameras(self) -> dict[str, tuple[str | None, str | None]]:
@@ -843,13 +846,14 @@ class Watcher:
         return bool(self.switches["llm_triage"] and self.options.get(CONF_AI_TASK_ENTITY))
 
     async def _run_job(self, job: _Job) -> None:
-        stale = time.time() - job.created > self.tunables["stale_after"] + COALESCE_SECONDS
-        if not self._llm_ready() or (stale and job.priority > 1 and job.kind != "bank"):
+        if not self._llm_ready():
             if job.kind == "triage":
-                self._fallback(job, "LLM off or request went stale")
+                self._fallback(job, "LLM off")
             return
         if job.kind == "triage":
-            await self._triage(job)
+            # Late judgements still happen and are recorded, but aren't spoken:
+            # "someone's at the door" five minutes on helps nobody.
+            await self._triage(job, late=time.time() - job.created > self.tunables["stale_after"] + COALESCE_SECONDS)
         elif job.kind == "bank":
             await self._build_bank()
         else:
@@ -966,7 +970,7 @@ class Watcher:
         self.last_seen = seen | {"ts": time.time()}
         return seen
 
-    async def _triage(self, job: _Job) -> None:
+    async def _triage(self, job: _Job, *, late: bool = False) -> None:
         seen: list[dict[str, Any]] = []
         if job.looks:
             results = await asyncio.gather(*(self._look(cam, kind) for cam, kind in job.looks))
@@ -1015,8 +1019,9 @@ class Watcher:
                 "seen": seen,
             },
             default_ids=[o.entity_id for o, _, _ in job.items],
+            late=late,
         )
-        if finding is not None and seen:
+        if finding is not None and seen and not late:
             await self._talk_back(finding, seen)
 
     async def _review(self, job: _Job) -> None:
@@ -1046,6 +1051,7 @@ class Watcher:
         rarity: float | None,
         evidence: dict[str, Any],
         default_ids: list[str],
+        late: bool = False,
     ) -> Finding | None:
         # Ignores are still recorded in shadow mode so the household can see what it skipped.
         if verdict["verdict"] == SEVERITY_IGNORE and not self.switches["shadow_mode"]:
@@ -1065,7 +1071,7 @@ class Watcher:
             llm={"latency_s": self.last_llm_latency},
             shadow=self.switches["shadow_mode"],
         )
-        self._emit(finding, from_llm=True)
+        self._emit(finding, from_llm=True, late=late)
         return finding
 
     # ------------------------------------------------------------------
@@ -1080,7 +1086,7 @@ class Watcher:
             used = 0
         return int(self.tunables["speak_budget"]) - used
 
-    def _emit(self, finding: Finding, *, from_llm: bool, reminder: bool = False) -> None:
+    def _emit(self, finding: Finding, *, from_llm: bool, reminder: bool = False, late: bool = False) -> None:
         now = finding.ts
         until = self.suppressed.get(finding.dedupe_key)
         if until is not None and (until == 0 or until > now):
@@ -1097,6 +1103,8 @@ class Watcher:
                 budget_left=self._budget_left(),
                 shadow=self.switches["shadow_mode"],
             )
+            if late and r.panels:
+                r = Route(panels=False, phones=True, advisory=True, reason=f"{r.reason}; late, so not spoken")
             finding.delivery = {"panels": r.panels, "phones": r.phones, "advisory": r.advisory, "reason": r.reason}
             if r.panels or r.phones or r.advisory:
                 self._cooldowns[finding.dedupe_key] = now

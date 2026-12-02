@@ -280,7 +280,7 @@
         "name": "Daily speaking budget"
       },
       "stale_after": {
-        "name": "Drop stale requests after"
+        "name": "Don't speak judgements later than"
       },
       "long_running_minutes": {
         "name": "Long-running threshold"
