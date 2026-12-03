@@ -8,6 +8,7 @@ through it; they never change Home Assistant through it.
 
 from __future__ import annotations
 
+from time import monotonic
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -19,15 +20,22 @@ from ..const import (
     CONF_DARK_ENTITY,
     CONF_IGNORE_LABEL,
     CONF_KNOWN_PLATES,
+    CONF_LAYOUT,
     CONF_PERSONS,
     DEFAULT_IGNORE_LABEL,
 )
+from ..layout.match import Plan, make_plan
+from ..layout.read_layout import read_layout
 from ..models import EntityInfo
 from ..power.roles import role_of
 from .entity_info import look_up
 from .known_plates import parse_known_plates
 from .profile import effective_profile
 from .settings import Settings
+
+_LAYOUT_DOMAINS = ("binary_sensor", "cover")
+_PLAN_RETRY = 60  # seconds
+_OPEN_STATES = {"on", "open", "opening"}
 
 
 class House:
@@ -39,6 +47,8 @@ class House:
         self.entry = entry
         self.settings = settings
         self._info_cache: dict[str, EntityInfo] = {}
+        self._plan: Plan | None = None
+        self._plan_at = 0.0
 
     @property
     def options(self) -> dict[str, Any]:
@@ -81,6 +91,28 @@ class House:
     def forget(self, entity_id: str) -> None:
         """Drop a cached lookup after the entity registry changes."""
         self._info_cache.pop(entity_id, None)
+        self._plan = None  # a renamed door may now match (or stop matching) the layout
+
+    # ---- layout ---------------------------------------------------------------
+
+    @property
+    def plan(self) -> Plan:
+        """The layout from Configure, tied to this house's door, window and cover entities.
+
+        Kept until the entity registry changes. While a sensor named in the
+        layout has no entity yet (Home Assistant still starting), it is built
+        again once a minute.
+        """
+        waiting = self._plan is not None and self._plan.missing and monotonic() - self._plan_at > _PLAN_RETRY
+        if self._plan is None or waiting:
+            things = [(st.entity_id, st.name) for st in self.hass.states.async_all(_LAYOUT_DOMAINS)]
+            self._plan = make_plan(read_layout(str(self.options.get(CONF_LAYOUT, ""))), things)
+            self._plan_at = monotonic()
+        return self._plan
+
+    def is_open(self, entity_id: str) -> bool:
+        """True when a door, window or cover is open right now."""
+        return self.state(entity_id) in _OPEN_STATES
 
     def known_plates(self) -> dict[str, str]:
         """Known plates, each mapped to whose vehicle it is ('' when unnamed)."""

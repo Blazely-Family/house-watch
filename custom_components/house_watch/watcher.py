@@ -48,7 +48,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_chang
 
 from . import ingest
 from .batch.batcher import Batcher
-from .const import ACTION_PREFIX, SIGNAL_UPDATE, SUBENTRY_ALWAYS_RULE
+from .const import ACTION_PREFIX, CONF_LAYOUT, SIGNAL_UPDATE, SUBENTRY_ALWAYS_RULE
 from .deliver.delivery import Delivery
 from .deliver.escalation import Escalations
 from .deliver.send import Sender
@@ -60,6 +60,7 @@ from .detect.just_before import READING_WINDOW, changed_just_before
 from .detect.moment import Moment
 from .detect.new_entity import is_new_to_house
 from .detect.numeric_spike import NumericSpike
+from .detect.route import route_facts
 from .detect.unknown_plate import UnknownPlate
 from .findings import lookup
 from .findings.resolve import resolve_about, resolve_if_rested, resolve_key
@@ -96,6 +97,7 @@ from .lookup import around as around_lookup
 from .lookup import history as history_lookup
 from .lookup import what_happened as what_happened_lookup
 from .lookup.how_often import how_often
+from .lookup.route import find_way
 from .lookup.which_entity import which_entity
 from .memory import Memory
 from .models import Candidate, Evidence, Finding
@@ -238,7 +240,7 @@ class Watcher:
         options: dict[str, Any] = dict(self.entry.options)
         rules = {sub.subentry_id: dict(sub.data) for sub in self.entry.subentries.values()}
         for old_id, entity_id in renamed.items():
-            options = renamed_in(options, old_id, entity_id) or options
+            options = renamed_in(options, old_id, entity_id, in_brackets=(CONF_LAYOUT,)) or options
             rules = {key: renamed_in(data, old_id, entity_id) or data for key, data in rules.items()}
         entries = self.hass.config_entries
         for sub in list(self.entry.subentries.values()):
@@ -324,6 +326,9 @@ class Watcher:
         before = changed_just_before(obs, memory.timeline, window)
         evidence.facts = joined_dots(
             obs, before, memory.pairs, already_listed=evidence.requests + evidence.presence, seen=seen
+        )
+        evidence.facts += route_facts(
+            obs, memory.timeline, self.house.plan, settings.tunables["route_window"], self.house.is_open
         )
         learn_pair(memory.pairs, obs, before)  # after the dots are joined, so this time doesn't count
         moment = Moment(
@@ -608,6 +613,10 @@ class Watcher:
     async def lookup_what_happened(self, hours: float) -> dict[str, Any]:
         """The digest of the last hours: what was raised, opened, moved, ran and dropped offline."""
         return await what_happened_lookup.fetch(self.house, self.memory, hours)
+
+    def lookup_route(self, start: str, end: str | None) -> dict[str, Any]:
+        """The ways to walk between two places or doors, worked out from the layout."""
+        return find_way(self.house.plan, start, end)
 
     def lookup_how_often(self, entity: str) -> dict[str, Any]:
         """How often a thing happens and how long it lasts, from what House Watch has learned."""

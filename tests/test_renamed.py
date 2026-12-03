@@ -29,6 +29,11 @@ def test_settings_follow_a_rename_only_where_the_entity_was_picked() -> None:
         "name": "sensor.b is fine",
     }
     assert renamed_in(settings, "sensor.z", "sensor.c") is None
+    layout = {"layout": "Shed\n  s: Yard [sensor.b]\n  A note about sensor.b"}
+    assert renamed_in(layout, "sensor.b", "sensor.c") is None  # only when told which text names entities
+    assert renamed_in(layout, "sensor.b", "sensor.c", in_brackets=("layout",)) == {
+        "layout": "Shed\n  s: Yard [sensor.c]\n  A note about sensor.b"
+    }
 
 
 @pytest.mark.usefixtures("enable_custom_integrations")

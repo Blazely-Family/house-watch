@@ -24,6 +24,58 @@ Raw watts mean little to a language model, and "unusual for this hour" is the wr
 
 A picked meter is always watched for this job, even if it's a helper or carries the ignore label, and it skips the "unusual value for the hour" test. When you first pick meters, House Watch replays up to 28 days of their recorded history through the same logic, so it knows how your appliances usually run from day one.
 
+## Layout: how someone would have walked there
+
+A door opening means more once you know where it leads. Under *Configure → House layout* you can describe the house as places and the ways between them, and House Watch reads that as a map. The text is for you to write and for code to read; the model never sees it, only what code works out from it. When a door or window in the layout opens, the judge is told:
+
+- **Where it is.** "Back Door leads outside: Kitchen to Yard. Cameras that see Yard: Yard." An inside door, a balcony door off the ground and a window nobody could climb to are each said plainly.
+- **Whether a walk from an earlier door fits.** It looks at the doors that opened in the last few minutes (the *Route look-back* setting) and checks the map: "A walk from Back Door (opened 40 s earlier) to here fits: through Kitchen and Hall, staying inside." A door standing open counts as a way through. If every way needs a sensored door that stayed shut, it says so, which usually means two people, or someone who was already there.
+- **How someone outside would have to get there**, when no walk fits: which outside doors and unsensored windows lead to it without opening anything else with a sensor, and whether any of them opened.
+
+The check is exact, done by code on the map. What it means is left to the judge, which also has the weather, who is home and the time of day. Chat can ask the map too: "how could someone get from the study to the shed?" lists every sensible way, the inside one first.
+
+The layout is plain text, one block per place and one exit per line:
+
+```
+## Inside
+Hall - the middle of the house
+  n: Kitchen (open)
+  e: Study (door) [Study Door]
+  s: Porch, front door [Front Door]
+  up: Landing
+
+Kitchen
+  w: Yard, back door [Back Door], [cover.back_door_motor]
+  n: window [Kitchen Window]
+
+Study
+  e: window
+
+Landing
+  w: Deck (glass) [Deck Door]
+
+## Outside
+Porch
+  w: Yard (open)
+  Camera: Porch
+
+Yard
+  Camera: Yard
+
+Deck - off the ground, over the porch
+  e: Landing (glass)
+```
+
+- A line starting with `#` is a heading. Places under a heading with "outside" in it are outside.
+- A place is a line at the margin with indented lines under it. Its name is everything before ` (` or ` - `. "off the ground" on that line marks a balcony or roof: outside, but not a way in.
+- Each indented line is one exit: a direction, a colon, then the place it leads to, named exactly as that place is. An exit written on one side counts for both. `up` and `down` are stairs.
+- A sensor goes in `[square brackets]`, by the entity's name or its entity id. A door with more than one sensor (a contact and a motor, say) lists each in its own brackets and they count as the one door.
+- An exit that says "window" is a window; add "off the ground" for one nobody could climb through.
+- `Camera: Name` lines list the cameras that see a place.
+- Other indented lines are notes and are left alone.
+
+Before anything is saved, the next step reads it back: how many places and doors it found, sensor names with no entity, names more than one entity answers to, exits that lead to no known place, and places with no way in or out. Doors without a sensor still belong in the layout: they are how people get about without being seen.
+
 ## Second opinion
 
 A small fast model answers in a couple of seconds but can miss things; a thinking model is better and far slower. So thinking is rationed by the clock. Pick a *Second opinion* entity in the settings and anything the fast model wants to **advise** or **alert** on is checked by it, within the *Second opinion time limit* (30 seconds by default). Things it would only log or ignore never get a second look.
@@ -70,6 +122,7 @@ House Watch registers an LLM API called **House Watch**. Select it on a conversa
 - "Don't tell me about that again." It offers to silence that situation, for some hours or for good. Always-tell-me rules can only be paused for 24 hours by chat; edit the rule to change it for good.
 - "Undo that."
 - "What happened overnight?" or "What happened in the last 24 hours?" At any time, for any stretch from 1 to 72 hours, it sums up what it raised, each door, gate, window and lock that opened (how often, for how long, and whether it is still open), movement, camera and button events, safety sensors, how the appliances you picked ran, anything that dropped offline for more than five minutes, and the longest stretch in which nothing stirred. The counts are worked out by code from recorded history, so the model only has to read them out.
+- "How could someone get from the study to the shed?" or "How would someone outside get to the study door?" With a layout written (see *Layout* above), it answers from the map: the rooms passed, the doors with sensors on the way, whether it stays inside and whether it uses the stairs.
 - "What caused that jump at 11?" It can look things up in Home Assistant's recorded history: what one sensor or device did over the last hours (lowest, highest, and how often it rose and for how long), everything that changed around a finding or a time, and how often a thing happens. These lookups are read-only, cover only what House Watch watches (plus the meters you picked), and never people's whereabouts.
 
 Every change is previewed and needs a yes. Only Home Assistant administrators can change anything; everyone else can ask. The tools can't control devices. Guidance is also listed in `sensor.house_watch_guidance` and editable under *Configure → Standing guidance*, and through `house_watch.add_guidance` / `house_watch.remove_guidance`.
@@ -93,7 +146,7 @@ One **House Watch** device holds everything:
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
 - Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back, second opinion.
-- Numbers: evidence window, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, second opinion time limit.
+- Numbers: evidence window, route look-back, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, second opinion time limit.
 - Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services
@@ -111,13 +164,14 @@ One **House Watch** device holds everything:
 3. In **House notes**, describe anything Home Assistant can't know: which camera watches which door, which cameras are next to each other, routines. The model reads these before every judgement.
 4. Optionally set a weather entity plus live rain-rate and wind-gust sensors (the weather goes to every judgement, and any open door, window or gate is reviewed while it rains or gusts pass the *Windy gust* setting), a darkness sensor, people, alarm panel, speakers and quiet areas (or an announcement script), phone notify services, and outdoor cameras.
 5. In **Known plates**, list your household's and regular visitors' vehicles, one per line, such as `ABC123, ABC1Z3 = Sam's ute`. Put a camera's usual misreads before the `=` with the real plate; the name is optional. Known vehicles are never news on their own, and the name is used in headlines and chat instead of "unfamiliar car". Matching is exact (ignoring spaces and punctuation), so a stranger's plate one character off is never mistaken for yours.
-6. Optionally pick power meters: one per appliance or circuit you care about (hot water, dryer, car charger), your whole-house or per-phase meters, and a supply voltage sensor. See *Power* above.
-7. Add any *always tell me* rules from the integration page.
-8. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
-9. Optionally add a second AI Task or conversation agent with thinking switched on and pick it as the *Second opinion*.
-10. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
+6. Optionally write the house layout under *Configure → House layout*, so House Watch can work out how someone would have walked to a door. See *Layout* above.
+7. Optionally pick power meters: one per appliance or circuit you care about (hot water, dryer, car charger), your whole-house or per-phase meters, and a supply voltage sensor. See *Power* above.
+8. Add any *always tell me* rules from the integration page.
+9. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
+10. Optionally add a second AI Task or conversation agent with thinking switched on and pick it as the *Second opinion*.
+11. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
-House notes, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
+House notes, the layout, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
 ## How the code is laid out
 
@@ -128,7 +182,8 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | `ingest/` | Gates drop what isn't worth watching (unwatched domain, unavailable, attribute-only, ignored, text sensor, replay); enrichers add event details, colour, plate owner and who pressed it | state change → Observation |
 | `power/` | Meters picked in the settings: is this appliance running, is this supply carrying more than the appliances explain, is the voltage in range | reading → fact in words, or nothing |
 | `learn/` | Timeline, last motion, when each thing entered its state, the picture of normal, which changes follow which, the history bootstraps, and carrying it all across when an entity is given a new entity id | Observation → updated baseline |
-| `detect/` | Gather evidence, what changed just before, join the dots in words, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, unknown plate, numeric spike | Moment → reason or nothing |
+| `layout/` | The house as a map, with no Home Assistant in it: read the layout text, find the ways between two doors, check which way fits the doors that opened, say it in words, and tie sensor names to entities | layout text → map → sentences |
+| `detect/` | Gather evidence, what changed just before, join the dots in words, what the layout says about an opening, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, unknown plate, numeric spike | Moment → reason or nothing |
 | `batch/` | Early snapshot, wait 20 s, split into 12s, prioritise | candidates → jobs |
 | `judge/` | Ask the LLM (one place), build prompts, validate answers, the timed second opinion, fall back when it's down | job → Finding |
 | `deliver/` | Snoozed, cooldown, route, too late to speak, pick panels and phones, speak, push, talk back, escalate | Finding → speech, push, advisory |
@@ -138,9 +193,9 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | `personality/` | The phrase bank and its nightly writer | rules → lines |
 | `household/` | Acknowledge, feedback, snooze, guidance, undo | what people say → memory |
 | `findings/` | Resolve and look up findings | findings → views |
-| `lookup/` | Read-only questions about recorded history, for chat and the second opinion: which entity, its history, what changed around a moment, how often, and what happened over the last hours | question → small dict of facts |
+| `lookup/` | Read-only questions about recorded history, for chat and the second opinion: which entity, its history, what changed around a moment, how often, what happened over the last hours, and the ways between two places | question → small dict of facts |
 
-Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather), plus the helper that follows a renamed entity into the settings; `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py`, `tests/test_join_dots_nodes.py` and the top of `tests/test_what_happened.py` have one small test per node; the other test files run House Watch end to end.
+Shared by everything: `house/` is a read-only view of the house right now (settings, entity info, people, profile, weather, the layout tied to this house's entities), plus the helper that follows a renamed entity into the settings; `memory.py` is everything House Watch remembers, with one load and one save; `models.py` holds the plain data passed between nodes. Tests: `tests/test_nodes.py`, `tests/test_join_dots_nodes.py` and the tops of `tests/test_what_happened.py` and `tests/test_layout.py` have one small test per node; the other test files run House Watch end to end.
 
 ## Privacy
 

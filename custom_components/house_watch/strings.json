@@ -64,6 +64,7 @@
         "title": "House Watch",
         "menu_options": {
           "settings": "Settings",
+          "layout": "House layout",
           "guidance": "Standing guidance"
         }
       },
@@ -117,6 +118,20 @@
           "supply_sensors": "Power sensors that measure the whole house or one phase. House Watch tells you when one carries more than the appliances above explain, for longer than the Unexplained load settings allow. It works out which appliance is on which phase by itself.",
           "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute."
         }
+      },
+      "layout": {
+        "title": "House layout",
+        "description": "Describe the house as places and the ways between them. House Watch reads this as a map, so when a door opens it can work out how someone would have walked there from the last door, and how someone outside would have to get to it. The text stays in Home Assistant.\n\nA line starting with # is a heading; places under a heading with \"outside\" in it are outside. Each place is a line at the margin with its exits indented underneath, one per line: a direction, a colon, the place it leads to, and the door's sensor in [square brackets] if it has one. Use up and down for stairs, list windows the same way, and add \"Camera: Name\" lines for the cameras that see a place. For example:\n\n# Inside\nHall\n  n: Kitchen (open)\n  e: Yard, back door [Back Door]\n  up: Landing\n\nKitchen\n  w: window [Kitchen Window]\n\nLanding\n  n: window, off the ground\n\n# Outside\nYard\n  Camera: Yard\n\nThe next step reads it back before anything is saved.",
+        "data": {
+          "layout": "Layout"
+        },
+        "data_description": {
+          "layout": "An exit written on one side counts for both. A sensor name is the entity's name or its entity id. Leave empty to switch routes off."
+        }
+      },
+      "layout_check": {
+        "title": "Check the layout",
+        "description": "This is how House Watch read it. Submit to save, or go back to fix it.\n\n**Places:** {places}\n\n**Outside:** {outside}\n\n**Doors with a sensor:** {doors}, of which {matched} sensors (doors and windows) were found in Home Assistant\n\n**Sensor names with no entity:** {missing}\n\n**Sensor names more than one entity answers to (use the entity id):** {shared}\n\n**Exit lines that lead to no known place:** {unread}\n\n**Places with no way in or out:** {alone}"
       },
       "guidance": {
         "title": "Standing guidance",
@@ -285,6 +300,9 @@
     "number": {
       "evidence_window": {
         "name": "Evidence window"
+      },
+      "route_window": {
+        "name": "Route look-back"
       },
       "rarity_threshold": {
         "name": "Rarity threshold"

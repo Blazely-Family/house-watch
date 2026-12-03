@@ -26,6 +26,7 @@ from .const import (
     CONF_HOUSE_NOTES,
     CONF_IGNORE_LABEL,
     CONF_KNOWN_PLATES,
+    CONF_LAYOUT,
     CONF_LOAD_SENSORS,
     CONF_NOTIFY_SERVICES,
     CONF_PERSONA,
@@ -56,6 +57,8 @@ from .const import (
     SEVERITY_ALERT,
     SUBENTRY_ALWAYS_RULE,
 )
+from .layout.match import make_plan
+from .layout.read_layout import read_layout
 
 
 def _notify_services(hass: HomeAssistant) -> list[str]:
@@ -168,18 +171,68 @@ class HouseWatchConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HouseWatchOptionsFlow(OptionsFlow):
-    """Change the main settings, or the household's standing guidance."""
+    """Change the main settings, the house layout, or the household's standing guidance."""
+
+    _layout_text: str = ""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose what to change."""
-        return self.async_show_menu(step_id="init", menu_options=["settings", "guidance"])
+        return self.async_show_menu(step_id="init", menu_options=["settings", "layout", "guidance"])
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the settings form."""
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            # The layout has its own form; saving this one must not drop it.
+            layout = self.config_entry.options.get(CONF_LAYOUT)
+            return self.async_create_entry(data=user_input | ({CONF_LAYOUT: layout} if layout else {}))
         return self.async_show_form(
             step_id="settings", data_schema=_settings_schema(self.hass, dict(self.config_entry.options))
+        )
+
+    async def async_step_layout(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Write the house layout: one block per place, one exit per line."""
+        if user_input is not None:
+            self._layout_text = str(user_input.get(CONF_LAYOUT, "")).strip()
+            return await self.async_step_layout_check()
+        current = self.config_entry.options.get(CONF_LAYOUT)
+        return self.async_show_form(
+            step_id="layout",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_LAYOUT, description={"suggested_value": current}): selector.TextSelector(
+                        selector.TextSelectorConfig(multiline=True)
+                    )
+                }
+            ),
+        )
+
+    async def async_step_layout_check(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Read the layout back before saving it, so a slip shows up here and not in a judgement."""
+        if user_input is not None:
+            options = {k: v for k, v in self.config_entry.options.items() if k != CONF_LAYOUT}
+            return self.async_create_entry(
+                data=options | ({CONF_LAYOUT: self._layout_text} if self._layout_text else {})
+            )
+        things = [(st.entity_id, st.name) for st in self.hass.states.async_all(("binary_sensor", "cover"))]
+        plan = make_plan(read_layout(self._layout_text), things)
+        layout = plan.layout
+
+        def some(items: list[str]) -> str:
+            return "; ".join(items) if items else "none"
+
+        return self.async_show_form(
+            step_id="layout_check",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "places": str(len(layout.ways)),
+                "outside": some(sorted(layout.outside)),
+                "doors": str(len(layout.doors())),
+                "matched": str(len(plan.entity_of)),
+                "missing": some(plan.missing),
+                "shared": some(plan.shared),
+                "unread": some(layout.unread),
+                "alone": some([place for place, exits in layout.ways.items() if not exits]),
+            },
         )
 
     async def async_step_guidance(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
