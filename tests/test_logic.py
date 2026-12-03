@@ -40,6 +40,20 @@ def test_evidence_explains_by_device_or_area():
     assert not gather(door, [too_old], window_s=60).explained
 
 
+def test_a_device_and_the_one_it_hangs_off_count_as_one_thing():
+    # A gate's travel timer is its own device under the gate: a badge at the gate explains the timer opening.
+    timer = obs("cover.gate_timer", "opening", ts=1000, old="closed", device_id="timer", parent_device_id="gate")
+    badge = obs("event.gate_access", "access", ts=995, device_id="gate", attrs={"result": "ACCESS"})
+    stranger = obs("event.shed_access", "access", ts=995, device_id="shed", attrs={"result": "ACCESS"})
+    ev = gather(timer, [badge, stranger, timer], window_s=60)
+    assert [o.entity_id for o in ev.requests] == ["event.gate_access"]
+    # And the other way round: the gate's own sensor is explained by a press on the timer's device.
+    gate = obs("binary_sensor.gate", "on", ts=1000, device_class="gate", device_id="gate")
+    press = obs("cover.gate_timer", "opening", ts=998, old="closed", device_id="timer", parent_device_id="gate")
+    assert gather(gate, [press, gate], window_s=60).explained
+    assert not gather(obs("binary_sensor.loose", "on", device_class="door"), [badge], window_s=60).related
+
+
 def test_baseline_rarity_needs_history_then_judges():
     b = Baseline()
     start = datetime(2026, 1, 5, 2, 0)  # a Monday, 2 AM

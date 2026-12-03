@@ -34,4 +34,5 @@ def build(change: Change, house: House) -> Observation:
         area_id=info.area_id,
         area_name=info.area_name,
         device_id=info.device_id,
+        parent_device_id=info.parent_device_id,
     )

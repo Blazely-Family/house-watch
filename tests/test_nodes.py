@@ -47,7 +47,7 @@ from custom_components.house_watch.learn.state_since import note_since, since_ts
 from custom_components.house_watch.learn.timeline import remember
 from custom_components.house_watch.models import Candidate, EntityInfo, Evidence, Finding, Observation
 from custom_components.house_watch.personality.phrase_bank import PhraseBank
-from custom_components.house_watch.review import longer_than_usual, wet_or_windy_opening
+from custom_components.house_watch.review import longer_than_usual, relatives_disagree, wet_or_windy_opening
 from custom_components.house_watch.review.always_on import is_its_normal
 from custom_components.house_watch.review.held import Held
 from custom_components.house_watch.rules.headline import headline
@@ -248,6 +248,25 @@ def test_review_checks() -> None:
     heater = _held("switch.heater", "on", 3 * 3600)
     assert longer_than_usual.check(heater, baseline, floor_minutes=120)
     assert longer_than_usual.check(heater, baseline, floor_minutes=240) is None
+
+
+def test_a_cover_and_the_cover_it_hangs_off_are_checked_against_each_other() -> None:
+    def cover(entity_id, state, elapsed, device, parent=None, excluded=False):
+        info = EntityInfo(excluded, entity_id.split(".")[1], "garage", None, None, device, parent)
+        return Held(State(entity_id, state), info, elapsed)
+
+    real, timer = cover("cover.shed", "open", 3 * 3600, "shed"), cover("cover.shed_timer", "closed", 900, "t", "shed")
+    ((line, ids),) = relatives_disagree.check([real, timer], minutes=5)
+    assert ids == ["cover.shed_timer", "cover.shed"]
+    assert "shed_timer says closed, but shed (cover.shed), the device it is linked to, says open" in line
+    assert "disagreed for 15 min" in line
+    assert relatives_disagree.check([real, timer], minutes=20) == []  # not for long enough yet
+    agree = cover("cover.shed_timer", "open", 900, "t", "shed")
+    moving = cover("cover.shed_timer", "closing", 900, "t", "shed")
+    ignored = cover("cover.shed_timer", "closed", 900, "t", "shed", excluded=True)
+    other_door = cover("cover.shed_side", "closed", 900, "shed")  # the same device: a different door
+    for other in (agree, moving, ignored, other_door):
+        assert relatives_disagree.check([real, other], minutes=5) == []
 
 
 # ---- deliver ------------------------------------------------------------------

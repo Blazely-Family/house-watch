@@ -378,3 +378,34 @@ async def test_meters_and_second_opinion_can_be_picked_in_configure(hass: HomeAs
     assert hass.states.get("number.house_watch_voltage_high").state == "253.0"
     assert hass.states.get("number.house_watch_second_opinion_time_limit").state == "30.0"
     assert hass.states.get("switch.house_watch_second_opinion").state == "on"
+
+
+async def test_a_cover_disagreeing_with_the_cover_it_hangs_off_is_put_up_for_review(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    shed = devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={("test", "shed")})
+    timer = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("test", "shed_timer")}, via_device=("test", "shed")
+    )
+    entities.async_get_or_create("cover", "test", "shed", suggested_object_id="shed", device_id=shed.id)
+    entities.async_get_or_create("cover", "test", "timer", suggested_object_id="shed_timer", device_id=timer.id)
+    garage = {"device_class": "garage"}
+    hass.states.async_set("cover.shed", "closed", garage | {"friendly_name": "Shed"})
+    hass.states.async_set("cover.shed_timer", "closed", garage | {"friendly_name": "Shed timer"})
+    await hass.async_block_till_done()
+    assert w.review.long_running() == ([], [])
+    # The hardware says it opened an hour ago; the timer never heard about it.
+    hass.states.async_set("cover.shed", "open", garage | {"friendly_name": "Shed"})
+    await hass.async_block_till_done()
+    assert not any("disagreed" in line for line in w.review.long_running()[0])  # only just now
+    now = time.time()
+    w.memory.since["cover.shed"] = ["open", now - 3600]
+    w.memory.since["cover.shed_timer"] = ["closed", now - 7200]
+    lines, ids = w.review.long_running()
+    assert ids[:2] == ["cover.shed_timer", "cover.shed"]
+    assert "Shed timer says closed, but Shed (cover.shed), the device it is linked to, says open" in lines[0]
+    assert "disagreed for 60 min" in lines[0]
+    # The evidence for the timer's own changes now includes what happened on the shed's device.
+    info = w.house.info("cover.shed_timer", hass.states.get("cover.shed_timer"))
+    assert info.parent_device_id == shed.id
