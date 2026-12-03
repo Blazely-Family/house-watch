@@ -31,6 +31,7 @@ A door opening means more once you know where it leads. Under *Configure → Hou
 - **Where it is.** "Back Door leads outside: Kitchen to Yard. Cameras that see Yard: Yard." An inside door, a balcony door off the ground and a window nobody could climb to are each said plainly.
 - **Whether a walk from an earlier door fits.** It looks at the doors that opened in the last few minutes (the *Route look-back* setting) and checks the map: "A walk from Back Door (opened 40 s earlier) to here fits: through Kitchen and Hall, staying inside." A door standing open counts as a way through. If every way needs a sensored door that stayed shut, it says so, which usually means two people, or someone who was already there.
 - **How someone outside would have to get there**, when no walk fits: which outside doors and unsensored windows lead to it without opening anything else with a sensor, and whether any of them opened.
+- **Whether anyone was seen inside first**, for a door or window that leads outside. Someone opening a door from the inside walks up to it, so the room behind it usually sees them: "Movement was seen in Kitchen 20 s before it opened", or "No movement was seen in Kitchen in the 5 min before it opened". The room is the inside place the layout gives for the door, matched by name to a Home Assistant area. A room with no motion sensor is said to be that ("Landing has no motion sensor, so nobody would have been seen inside before it opened"), so a room nobody can be seen in never reads as a room nobody was in. If no area has that name, nothing is said.
 
 The check is exact, done by code on the map. What it means is left to the judge, which also has the weather, who is home and the time of day.
 
@@ -81,6 +82,35 @@ Deck - off the ground, over the porch
 - Other indented lines are notes and are left alone.
 
 Before anything is saved, the next step reads it back: how many places and doors it found, sensor names with no entity, names more than one entity answers to, exits that lead to no known place, and places with no way in or out. Doors without a sensor still belong in the layout: they are how people get about without being seen.
+
+## Patrol and the notebook
+
+Everything above starts with code picking a change out: a detector decides it might matter, and only then is the model asked. That works for what the detectors were written for, and misses whatever nobody thought to write one for. The patrol is the other way round. Turn on the *Patrol* switch and every few minutes (the *Patrol interval*) the model is shown everything that happened since its last look, as one picture, and judges it the way someone who lives there would.
+
+> **On trial.** The switch is off by default, and a patrol is recorded only: nothing it says is spoken, pushed or put on the advisory list, whatever the other switches say. Read what it would have said, then decide whether it has earned a voice.
+
+**What it reads.** One line per thing that happened, oldest first, with the facts code worked out at that moment indented underneath: where a door leads, whether a walk from an earlier door fits, whether anyone was seen inside first, what glass a camera could have heard.
+
+```
+- 14:02:00 Back Door in Kitchen: opened, 2 times (last 14:04:10)
+    * Back Door leads outside: Kitchen to Yard. Cameras that see Yard: Yard.
+    * Movement was seen in Kitchen 20 s before it opened.
+- 14:04:00 Deck Door in Landing: opened
+    * Deck Door leads outside: Landing to Deck, which is off the ground.
+    * No movement was seen in Landing in the 5 min before it opened.
+- Not listed: 5 changes that are usual for this time of day (Hall Motion 3, Kitchen Motion 2).
+```
+
+The same thing happening again is folded into its first line. Something that happens at this hour on most days, that code has nothing to say about and no detector picked out, is counted in the last line, not listed; a door, gate or window opening is always listed. If nothing but the routine happened, the model isn't asked at all. Numeric readings are left out.
+
+**The notebook.** The model can't remember one look at the next, so it keeps a notebook, and code keeps the book. A note is something learned about this house ("Back Door, weekday afternoons: usually opens a few times when the dog goes out"), written once and filed under every subject it is about. On each look it is handed the pages about what just happened, and nothing else.
+
+- **Subjects are a closed list**, made by code from each look: the thing itself, its room, the door's name and the places either side of it in the layout, the stretch of the week ("weekday mornings", "weekend nights"), and whatever holds right now ("nobody home", "wet weather", "windy weather"). A note can only be filed under subjects from that look, so the same thing is always filed in the same place and a note always hangs off something real.
+- **Notes are counted by the day.** When what happened fits a note on its pages the model says so, and code counts it once per day; the same when something goes against it. A note reads back as "held on 9 days, went wrong on 1", so the model, and you, can tell a habit from a guess.
+- **Notes have to earn their place.** One that never holds again within a week of being written is dropped, as is one that has gone wrong on three days and more often than it held. A subject holds eight notes; past that the least proven makes way. A note with a clock time in it is a diary entry and isn't kept, and no more than three are kept from one look.
+- **You can read it and strike from it.** *Configure → Notebook* lists every note with its subjects and its record; delete a line to strike that note. A struck note is gone, and the model is told not to write it again. `sensor.house_watch_notebook` holds the most proven notes, `house_watch.get_notebook` returns all of them with the latest looks (what was read and what was said), and `house_watch.strike_note` strikes one by its number.
+
+**What comes out.** Each look answers ignore, log, advise or alert, like any judgement, plus the notes it wrote and the ones it agreed or disagreed with. `sensor.house_watch_last_patrol` shows the latest look. An advise or alert is also recorded as a finding from `patrol`, so it shows up in the records and in chat ("what did you notice overnight?") marked as not sent. If the model doesn't answer, the look didn't happen: the same events are shown again next time. A patrol that runs out of time never marks the main model as unavailable.
 
 ## Second opinion
 
@@ -149,10 +179,12 @@ One **House Watch** device holds everything:
 - `sensor.house_watch_health`: ok / degraded / failed, with each check and a `problems` list as attributes.
 - `sensor.house_watch_guidance`: standing guidance, items in attributes.
 - `sensor.house_watch_last_seen`: the latest camera description, with timing.
+- `sensor.house_watch_notebook`: how many notes the patrol has written, with the most proven in attributes.
+- `sensor.house_watch_last_patrol`: what the patrol made of its latest look, with what it read and wrote in attributes.
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
-- Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back, second opinion.
-- Numbers: evidence window, route look-back, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, linked covers disagree for at least, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, second opinion time limit.
+- Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back, second opinion, patrol.
+- Numbers: evidence window, route look-back, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, linked covers disagree for at least, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, second opinion time limit, patrol interval.
 - Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services
@@ -162,6 +194,8 @@ One **House Watch** device holds everything:
 - `house_watch.feedback`: useful, not_useful or never.
 - `house_watch.snooze` / `house_watch.unsnooze`: by dedupe key.
 - `house_watch.add_guidance` / `house_watch.remove_guidance`.
+- `house_watch.get_notebook`: the patrol's notes, the struck ones, and what it read and said on its latest looks.
+- `house_watch.strike_note`: remove a note by its number.
 
 ## Setup
 
@@ -175,9 +209,10 @@ One **House Watch** device holds everything:
 8. Add any *always tell me* rules from the integration page.
 9. To chat with it, add a conversation agent to your LLM integration and select the **House Watch** LLM API on it.
 10. Optionally add a second AI Task or conversation agent with thinking switched on and pick it as the *Second opinion*.
-11. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
+11. Optionally turn on the *Patrol* switch, so the model also reads everything every few minutes and keeps a notebook. It is recorded only. See *Patrol and the notebook* above.
+12. Leave shadow mode on for a couple of weeks, review what it would have said, then turn shadow mode off and speaking on.
 
-House notes, the layout, guidance, known plates and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
+House notes, the layout, guidance, known plates, the notebook and anything else specific to your home are stored only in your Home Assistant configuration, never in this repository.
 
 ## How the code is laid out
 
@@ -189,11 +224,12 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | `power/` | Meters picked in the settings: is this appliance running, is this supply carrying more than the appliances explain, is the voltage in range | reading → fact in words, or nothing |
 | `learn/` | Timeline, last motion, when each thing entered its state, the picture of normal, which changes follow which, the history bootstraps, and carrying it all across when an entity is given a new entity id | Observation → updated baseline |
 | `layout/` | The house as a map, with no Home Assistant in it: read the layout text, find the ways between two doors, check which way fits the doors that opened, find the glass a camera could hear, say it in words, and tie sensor names to entities | layout text → map → sentences |
-| `detect/` | Gather evidence, what changed just before, join the dots in words, what the layout says about an opening or about glass a camera heard break, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, heard glass break, unknown plate, numeric spike | Moment → reason or nothing |
+| `detect/` | Gather evidence, what changed just before, join the dots in words, what the layout says about an opening or about glass a camera heard break, whether anyone was seen inside first, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, heard glass break, unknown plate, numeric spike | Moment → reason or nothing |
 | `batch/` | Early snapshot, wait 20 s, split into 12s, prioritise | candidates → jobs |
 | `judge/` | Ask the LLM (one place), build prompts, validate answers, the timed second opinion, fall back when it's down | job → Finding |
 | `deliver/` | Snoozed, cooldown, route, too late to speak, pick panels and phones, speak, push, talk back, escalate | Finding → speech, push, advisory |
 | `rules/` | Always-tell-me rules: matches, due, headline | state → Finding |
+| `patrol/` | What was seen since the last look, the lines to read (repeats folded, the routine summed up), the subjects the look is about, the notebook and its pages, the brief, the check on the answer, and the runner that keeps it all. Recorded only | everything seen → a look, notes |
 | `review/` | In scope, wet or windy opening, always on, longer than usual, and linked covers that disagree | every state → review job |
 | `health/` | Checks, and a self-alert after 3 minutes | vitals → health, Finding |
 | `personality/` | The phrase bank and its nightly writer | rules → lines |

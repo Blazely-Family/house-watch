@@ -12,6 +12,8 @@ Saved across restarts:
 * since:        when each entity really entered its current state.
 * pairs:        which changes usually follow which (learn/pairs.py).
 * power_learned: the picked meters already learned from history (learn/bootstrap_power.py).
+* notebook:     what the model has learned on patrol, filed by subject (patrol/notebook.py).
+* patrols:      the patrol log: what the model read and said on each look, newest last.
 
 Kept only while running (rebuilt after a restart):
 
@@ -19,6 +21,7 @@ Kept only while running (rebuilt after a restart):
 * last_motion:  area -> when motion was last seen there.
 * last_event_ts: when the house last reported anything (for the health check).
 * loads, supplies, volts: what each meter picked in Configure is doing (power/).
+* feed:         the last half hour as the patrol will read it, with its facts (patrol/feed.py).
 
 Nodes are handed the parts they need. Only this file knows the storage format.
 """
@@ -31,10 +34,12 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, MAX_RECORDS, STORAGE_VERSION
+from .const import DOMAIN, MAX_PATROLS, MAX_RECORDS, STORAGE_VERSION
 from .learn.baseline import Baseline
 from .learn.pairs import Pairs
 from .models import Finding, Observation
+from .patrol.feed import Seen
+from .patrol.notebook import Notebook
 from .personality.phrase_bank import PhraseBank
 from .power.load_state import Load
 from .power.supply_state import Supply
@@ -66,6 +71,8 @@ class Memory:
         self.since_seeded = False
         self.pairs = Pairs()
         self.power_learned: list[str] = []
+        self.notebook = Notebook()
+        self.patrols: deque[dict[str, Any]] = deque(maxlen=MAX_PATROLS)
         # Not saved
         self.timeline: deque[Observation] = deque()
         self.last_motion: dict[str, float] = {}
@@ -73,6 +80,7 @@ class Memory:
         self.loads: dict[str, Load] = {}
         self.supplies: dict[str, Supply] = {}
         self.volts: dict[str, Voltage] = {}
+        self.feed: deque[Seen] = deque()
 
     async def async_load(self) -> bool:
         """Restore from storage. Returns True when `since` was learned by the current method."""
@@ -91,6 +99,8 @@ class Memory:
         self.since_seeded = data.get("since_version") == SINCE_VERSION
         self.pairs = Pairs.from_dict(data.get("pairs"))
         self.power_learned = list(data.get("power_learned", []))
+        self.notebook = Notebook.from_dict(data.get("notebook"))
+        self.patrols.extend(data.get("patrols", []))
         return self.since_seeded
 
     def to_dict(self) -> dict[str, Any]:
@@ -109,6 +119,8 @@ class Memory:
             "since_version": SINCE_VERSION if self.since_seeded else 0,
             "pairs": self.pairs.to_dict(),
             "power_learned": self.power_learned,
+            "notebook": self.notebook.to_dict(),
+            "patrols": list(self.patrols),
         }
 
     def save_later(self) -> None:

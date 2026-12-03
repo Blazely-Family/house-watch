@@ -1,4 +1,4 @@
-"""Sensors: profile, last finding, open advisories, health, guidance, last seen."""
+"""Sensors: profile, last finding, open advisories, health, guidance, last seen, the notebook, the last patrol."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ from typing import Any
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import HouseWatchConfigEntry
-from .const import PROFILES
+from .const import PROFILES, SEVERITY_IGNORE
 from .entity import HouseWatchEntity
 
 
@@ -26,6 +27,8 @@ async def async_setup_entry(
             HealthSensor(w),
             GuidanceSensor(w),
             LastSeenSensor(w),
+            NotebookSensor(w),
+            LastPatrolSensor(w),
         ]
     )
 
@@ -150,3 +153,58 @@ class LastSeenSensor(HouseWatchEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         return self.watcher.last_seen
+
+
+MAX_NOTES_SHOWN = 60
+
+
+class NotebookSensor(HouseWatchEntity, SensorEntity):
+    """How many notes the model has written on patrol; the most proven are in attributes."""
+
+    _unrecorded_attributes = frozenset({"notes"})
+
+    def __init__(self, watcher) -> None:
+        super().__init__(watcher, "notebook")
+
+    @property
+    def native_value(self) -> int:
+        return len(self.watcher.notebook)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "notes": [
+                {
+                    "id": note.id,
+                    "text": note.text,
+                    "subjects": note.subjects,
+                    "held_days": note.held,
+                    "against_days": note.against,
+                }
+                for note in self.watcher.notebook[:MAX_NOTES_SHOWN]
+            ]
+        }
+
+
+class LastPatrolSensor(HouseWatchEntity, SensorEntity):
+    """What the model made of its latest look over the house; the detail is in attributes."""
+
+    _unrecorded_attributes = frozenset({"read", "facts"})
+
+    def __init__(self, watcher) -> None:
+        super().__init__(watcher, "last_patrol")
+
+    @property
+    def native_value(self) -> str | None:
+        if not self.watcher.patrols:
+            return None
+        look = self.watcher.patrols[-1]
+        return "Nothing to report" if look["verdict"] == SEVERITY_IGNORE else look["headline"][:255]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if not self.watcher.patrols:
+            return None
+        look = dict(self.watcher.patrols[-1])
+        look["when"] = dt_util.utc_from_timestamp(look.pop("ts")).isoformat()
+        return look

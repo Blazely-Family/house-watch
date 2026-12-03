@@ -14,6 +14,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
+from homeassistant.helpers import area_registry as ar
 
 from ..const import (
     CONF_ALARM_PANEL,
@@ -23,6 +24,7 @@ from ..const import (
     CONF_LAYOUT,
     CONF_PERSONS,
     DEFAULT_IGNORE_LABEL,
+    PRESENCE_DEVICE_CLASSES,
 )
 from ..layout.match import Plan, make_plan
 from ..layout.read_layout import read_layout
@@ -49,6 +51,7 @@ class House:
         self._info_cache: dict[str, EntityInfo] = {}
         self._plan: Plan | None = None
         self._plan_at = 0.0
+        self._motion_in: dict[str, tuple[bool | None, float]] = {}
 
     @property
     def options(self) -> dict[str, Any]:
@@ -92,6 +95,7 @@ class House:
         """Drop a cached lookup after the entity registry changes."""
         self._info_cache.pop(entity_id, None)
         self._plan = None  # a renamed door may now match (or stop matching) the layout
+        self._motion_in.clear()
 
     # ---- layout ---------------------------------------------------------------
 
@@ -109,6 +113,32 @@ class House:
             self._plan = make_plan(read_layout(str(self.options.get(CONF_LAYOUT, ""))), things)
             self._plan_at = monotonic()
         return self._plan
+
+    def has_motion_sensor(self, place: str) -> bool | None:
+        """Whether the room of this name has a motion sensor House Watch watches. None when no room has the name.
+
+        The name is matched to a Home Assistant area with case and spacing
+        ignored. A yes is kept until the entity registry changes; anything
+        else is looked up again after a minute, as sensors may still be
+        loading.
+        """
+        key = " ".join(place.lower().split())
+        known = self._motion_in.get(key)
+        if known is not None and (known[0] or monotonic() - known[1] < _PLAN_RETRY):
+            return known[0]
+        areas = {" ".join(area.name.lower().split()) for area in ar.async_get(self.hass).async_list_areas()}
+        found: bool | None = None
+        if key in areas:
+            found = False
+            for st in self.hass.states.async_all("binary_sensor"):
+                if st.attributes.get("device_class") not in PRESENCE_DEVICE_CLASSES:
+                    continue
+                info = self.info(st.entity_id, st)
+                if not info.excluded and " ".join((info.area_name or "").lower().split()) == key:
+                    found = True
+                    break
+        self._motion_in[key] = (found, monotonic())
+        return found
 
     def is_open(self, entity_id: str) -> bool:
         """True when a door, window or cover is open right now."""

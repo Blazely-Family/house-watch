@@ -5,9 +5,10 @@ A Job is one call's worth of work:
 * "triage": a batch of candidates to judge (from batch/).
 * "review": things on or open longer than usual (from review/).
 * "bank":   write the nightly phrase bank (from personality/).
+* "patrol": read everything since the last look (from patrol/).
 
 Lower priority numbers run first: camera looks (0), people / plates / away
-(1), other candidates (3), review (4), phrase bank (9). Two workers run at
+(1), other candidates (3), review (4), patrol (5), phrase bank (9). Two workers run at
 once, so a camera look never waits behind a routine judgement.
 """
 
@@ -36,7 +37,7 @@ class Job:
 
     priority: int
     created: float
-    kind: str = field(compare=False)  # "triage" | "review" | "bank"
+    kind: str = field(compare=False)  # "triage" | "review" | "bank" | "patrol"
     items: list[Candidate] = field(compare=False, default_factory=list)
     looks: list[tuple[str, str]] = field(compare=False, default_factory=list)  # (camera, kind)
     lines: list[str] = field(compare=False, default_factory=list)

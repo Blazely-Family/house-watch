@@ -15,12 +15,17 @@ node lives in the folder named after its stage:
                    from a thinking model for anything worth telling someone
       -> deliver/  snooze / cooldown / route / speak / push / escalate
 
+Beside that, nothing picked out: every change is also noted for patrol/,
+with the facts code worked out about it. Every few minutes the model reads
+the lot as one picture and keeps its own notebook (recorded only, never
+sent).
+
 Meters picked in Configure branch off after ingest into power/: their
 readings become facts in words ("Hot water: stopped -> started"), which
 join the timeline like any other change. Raw watts never reach the model.
 
 Loops that run on timers: rules/ (always tell me), review/ (left on too
-long), health/ (self-check), personality/ (nightly phrase bank), and
+long), patrol/ (the model's look over everything), health/ (self-check), personality/ (nightly phrase bank), and
 learn/bootstrap.py and learn/bootstrap_power.py (history, once). household/
 handles what people tell House Watch (acknowledge, feedback, snooze,
 guidance, undo); findings/ closes and looks up findings; lookup/ answers
@@ -56,6 +61,7 @@ from .deliver.talk_back import TalkBack
 from .detect import build_detectors, reasons_for
 from .detect.evidence import gather
 from .detect.glass import glass_facts
+from .detect.inside_first import inside_first
 from .detect.join_dots import joined_dots, seen_before_line
 from .detect.just_before import READING_WINDOW, changed_just_before
 from .detect.moment import Moment
@@ -102,6 +108,9 @@ from .lookup.route import find_way
 from .lookup.which_entity import which_entity
 from .memory import Memory
 from .models import Candidate, Evidence, Finding
+from .patrol.feed import Seen, note_seen
+from .patrol.notebook import Note
+from .patrol.patrol import Patrol
 from .personality.phrase_bank import PhraseBank
 from .personality.write_lines import write_lines
 from .power.meter_reading import MeterReadings, PowerFact
@@ -157,6 +166,7 @@ class Watcher:
         # Loops
         self.rules = AlwaysTellMe(self.house, self.memory, self.configured_rules(), emit, self.resolve)
         self.review = SituationReview(self.house, self.memory, self.jobs)
+        self.patrol = Patrol(self.house, self.memory, self.ask, self.jobs, self.delivery, notify)
         self.self_alert = SelfAlert(emit, self.resolve)
         self.bootstrap = Bootstrap(self.house, self.memory, notify)
         self._unsubs: list[Callable[[], None]] = []
@@ -184,6 +194,7 @@ class Watcher:
             bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._on_registry_update),
             async_track_time_interval(self.hass, self.rules.tick, RULE_TICK),
             async_track_time_interval(self.hass, self.review.tick, timedelta(minutes=1)),
+            async_track_time_interval(self.hass, self.patrol.tick, timedelta(minutes=1)),
             async_track_time_interval(self.hass, self._tick_health, timedelta(minutes=1)),
             async_track_time_change(self.hass, self.queue_bank, **NIGHTLY_BANK),
         ]
@@ -280,6 +291,7 @@ class Watcher:
         note_motion(memory.last_motion, obs)
         remember(memory.timeline, obs)
         if change.evidence_only:
+            note_seen(memory.feed, Seen(obs))
             return  # buttons and scripts are evidence for other changes, not judged themselves
 
         # Meters picked in Configure take the power path: a reading becomes a fact in words, or nothing.
@@ -329,9 +341,10 @@ class Watcher:
             obs, before, memory.pairs, already_listed=evidence.requests + evidence.presence, seen=seen
         )
         look_back = settings.tunables["route_window"]
-        evidence.facts += route_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
+        on_the_map = route_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
+        on_the_map += inside_first(obs, memory.timeline, self.house.plan, look_back, self.house.has_motion_sensor)
         glass = glass_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
-        evidence.facts += glass
+        evidence.facts += on_the_map + glass
         learn_pair(memory.pairs, obs, before)  # after the dots are joined, so this time doesn't count
         moment = Moment(
             obs=obs,
@@ -343,6 +356,7 @@ class Watcher:
             heard_glass=bool(glass),
         )
         reasons, evidence = reasons_for(moment, self.detectors)
+        note_seen(memory.feed, Seen(obs, on_the_map + glass, rarity, judged=bool(reasons)))  # for the patrol
 
         # 4. Batch
         if reasons:
@@ -358,6 +372,7 @@ class Watcher:
         learn_pair(memory.pairs, obs, before)
         if fact.closes and resolve_about(memory.records, obs.entity_id, self.escalations.cancel):
             self.notify_entities()
+        note_seen(memory.feed, Seen(obs, list(fact.facts), judged=bool(fact.reason)))
         if fact.reason:
             self.batcher.add(Candidate(obs, [fact.reason], Evidence(facts=fact.facts + dots)))
 
@@ -374,6 +389,8 @@ class Watcher:
             await self.judge_events(job, late=is_late(job.created, self.settings.tunables["stale_after"]))
         elif job.kind == "bank":
             await write_lines(self.house, self.memory, self.ask, self.rules.rules)
+        elif job.kind == "patrol":
+            await self.patrol(job)
         else:
             await self.judge_review(job)
 
@@ -490,6 +507,20 @@ class Watcher:
             self._changed()
         return summary
 
+    def strike_note(self, note_id: str) -> Note | None:
+        """The household removes a note from the notebook; the model is told not to write it again."""
+        note = self.memory.notebook.strike(note_id)
+        if note is not None:
+            self._changed()
+        return note
+
+    def keep_only_notes(self, note_ids: set[str]) -> list[Note]:
+        """Strike every note not in this set (from Configure)."""
+        struck = self.memory.notebook.keep_only(note_ids)
+        if struck:
+            self._changed()
+        return struck
+
     def resolve(self, key: str) -> None:
         """A situation cleared: close its findings, and raise it straight away if it comes back."""
         resolve_key(self.memory.records, key, self.escalations.cancel)
@@ -519,6 +550,16 @@ class Watcher:
     def guidance(self) -> list[dict[str, Any]]:
         """Standing guidance."""
         return self.memory.guidance
+
+    @property
+    def notebook(self) -> list[Note]:
+        """The notes, most proven first."""
+        return sorted(self.memory.notebook.notes, key=Note.strength, reverse=True)
+
+    @property
+    def patrols(self) -> deque[dict[str, Any]]:
+        """The patrol log: what the model read and said on each look, newest last."""
+        return self.memory.patrols
 
     @property
     def bank(self) -> PhraseBank:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import asdict
 from typing import Any
 
 import voluptuous as vol
@@ -75,6 +76,28 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         if not _watcher().remove_guidance(call.data["guidance_id"], by=await _who(call)):
             raise ServiceValidationError("No matching guidance")
 
+    async def get_notebook(call: ServiceCall) -> ServiceResponse:
+        w = _watcher()
+        return {
+            "notes": [asdict(note) for note in w.notebook],
+            "struck": list(w.memory.notebook.struck),
+            "looks": list(w.patrols)[-call.data["looks"] :],
+        }
+
+    async def strike_note(call: ServiceCall) -> None:
+        if _watcher().strike_note(call.data["note_id"].strip().lower()) is None:
+            raise ServiceValidationError("No matching note")
+
+    hass.services.async_register(
+        DOMAIN,
+        "get_notebook",
+        get_notebook,
+        schema=vol.Schema({vol.Optional("looks", default=10): vol.All(int, vol.Range(min=1, max=200))}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN, "strike_note", strike_note, schema=vol.Schema({vol.Required("note_id"): cv.string})
+    )
     hass.services.async_register(
         DOMAIN,
         "get_findings",

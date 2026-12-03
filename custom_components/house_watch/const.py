@@ -90,6 +90,7 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "voltage_low": (216, 150, 240, 1, "V"),
     "voltage_high": (253, 230, 290, 1, "V"),
     "second_opinion_seconds": (30, 5, 300, 5, "s"),
+    "patrol_interval": (5, 1, 60, 1, "min"),
 }
 
 # Switches: key -> default
@@ -101,11 +102,13 @@ SWITCHES: Final[dict[str, bool]] = {
     "vision": True,
     "talk_back": False,
     "second_opinion": True,
+    "patrol": False,
 }
 
 # Storage
 STORAGE_VERSION: Final = 1
 MAX_RECORDS: Final = 300
+MAX_PATROLS: Final = 200
 BASELINE_DAYS: Final = 28
 TIMELINE_SECONDS: Final = 2 * 60 * 60
 

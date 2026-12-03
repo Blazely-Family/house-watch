@@ -65,7 +65,8 @@
         "menu_options": {
           "settings": "Settings",
           "layout": "House layout",
-          "guidance": "Standing guidance"
+          "guidance": "Standing guidance",
+          "notebook": "Notebook"
         }
       },
       "settings": {
@@ -139,10 +140,17 @@
         "data": {
           "guidance": "Guidance"
         }
+      },
+      "notebook": {
+        "title": "Notebook",
+        "description": "What House Watch has written down on patrol: {count} notes, the most proven first. Each line is a note, the subjects it is filed under, and how many days it has held up.\n\nTo strike a note, delete its line and save. A struck note is gone for good, and House Watch is told not to write it again. The wording can't be changed here: the notes are its own. To tell it something yourself, use Standing guidance.",
+        "data": {
+          "notebook": "Notes"
+        }
       }
     },
     "abort": {
-      "not_loaded": "House Watch isn't running, so its guidance can't be edited right now."
+      "not_loaded": "House Watch isn't running, so its guidance and notebook can't be edited right now."
     }
   },
   "config_subentries": {
@@ -238,6 +246,12 @@
       },
       "last_seen": {
         "name": "Last seen"
+      },
+      "notebook": {
+        "name": "Notebook"
+      },
+      "last_patrol": {
+        "name": "Last patrol"
       }
     },
     "binary_sensor": {
@@ -295,6 +309,9 @@
       },
       "second_opinion": {
         "name": "Second opinion"
+      },
+      "patrol": {
+        "name": "Patrol"
       }
     },
     "number": {
@@ -348,6 +365,9 @@
       },
       "second_opinion_seconds": {
         "name": "Second opinion time limit"
+      },
+      "patrol_interval": {
+        "name": "Patrol interval"
       }
     },
     "select": {
@@ -451,6 +471,26 @@
         "guidance_id": {
           "name": "Guidance ID",
           "description": "From the Guidance sensor's items."
+        }
+      }
+    },
+    "get_notebook": {
+      "name": "Get notebook",
+      "description": "Returns what House Watch has written in its notebook on patrol, the notes that were struck out, and what it read and said on its latest looks.",
+      "fields": {
+        "looks": {
+          "name": "Looks",
+          "description": "How many of the latest looks to return."
+        }
+      }
+    },
+    "strike_note": {
+      "name": "Strike note",
+      "description": "Removes a note from the notebook. House Watch is told not to write it again.",
+      "fields": {
+        "note_id": {
+          "name": "Note",
+          "description": "The note's number, such as n12."
         }
       }
     }

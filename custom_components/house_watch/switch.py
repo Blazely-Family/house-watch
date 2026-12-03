@@ -1,4 +1,4 @@
-"""Switches: speak, shadow mode, LLM triage, situation review, vision, talk back, second opinion."""
+"""Switches: speak, shadow mode, LLM triage, situation review, vision, talk back, second opinion, patrol."""
 
 from __future__ import annotations
 

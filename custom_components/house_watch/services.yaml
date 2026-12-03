@@ -63,3 +63,17 @@ remove_guidance:
       required: true
       selector:
         text:
+get_notebook:
+  fields:
+    looks:
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 200
+strike_note:
+  fields:
+    note_id:
+      required: true
+      selector:
+        text:

@@ -12,6 +12,9 @@ Wiring, in order:
 3. Route      severity x profile x speaking budget x shadow mode -> channels.
 4. Too late?  late judgements aren't spoken.
 5. Send       panels, phones, escalation (deliver/send.py).
+
+record_only is the side door for findings that must never be sent (the
+patrol's): recorded and shown like any other, but no gate can route them.
 """
 
 from __future__ import annotations
@@ -73,6 +76,23 @@ class Delivery:
             if r.panels and from_llm:
                 self.budget.spend()
             self.house.hass.async_create_task(self.send(finding, r))
+        self._record(finding)
+
+    def record_only(self, finding: Finding, why: str) -> bool:
+        """Record a finding that is never sent to anyone, whatever the switches say (patrol/).
+
+        Returns False when the same situation was recorded this way within the cooldown.
+        """
+        if self.cooldown.recently_raised(finding.dedupe_key, finding.ts, self.house.settings.tunables["cooldown"]):
+            return False
+        self.cooldown.note(finding.dedupe_key, finding.ts)
+        finding.delivery = {"reason": why}
+        finding.shadow = True
+        self._record(finding)
+        return True
+
+    def _record(self, finding: Finding) -> None:
+        """Keep the finding, log it, fire its event and refresh the entities."""
         self.memory.records.append(finding)
         _LOGGER.info(
             "House Watch %s [%s%s]: %s (%s)",
