@@ -20,7 +20,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.house_watch.const import CONF_LAYOUT, DOMAIN
-from custom_components.house_watch.detect.inside_first import inside_first, room_behind
+from custom_components.house_watch.detect.inside_first import inside_first, room_behind, rooms_next_door
 from custom_components.house_watch.layout.match import make_plan
 from custom_components.house_watch.layout.read_layout import read_layout
 from custom_components.house_watch.models import Observation
@@ -160,6 +160,27 @@ def test_the_room_behind_a_door_is_the_inside_place_it_leads_from() -> None:
     assert room_behind(PLAN, "Study Door") is None  # an inside door has no outside to come in from
 
 
+def test_a_room_with_no_motion_sensor_is_stood_in_for_by_the_rooms_next_door() -> None:
+    deck = _door("Deck Door", area="Landing")
+
+    def sensed(place: str) -> bool | None:
+        return {"Hall": True, "Landing": False, "Kitchen": True}.get(place)
+
+    assert rooms_next_door(PLAN, "Landing") == ["Hall"]  # the deck is outside, so it doesn't count
+    walked = [_motion("Kitchen", ago=50), _motion("Hall", ago=40), deck]
+    assert inside_first(deck, walked, PLAN, 300, sensed) == [
+        "Landing has no motion sensor of its own, but movement was seen next door in Hall 40 s before it opened."
+    ]
+    # Movement two rooms away says nothing about who walked up to the door.
+    assert inside_first(deck, [_motion("Kitchen", ago=50), deck], PLAN, 300, sensed) == [
+        "Landing has no motion sensor of its own, and no movement was seen next door in Hall in the 5 min "
+        "before it opened."
+    ]
+    # A room Home Assistant has no area for is stood in for the same way.
+    unnamed = {"Hall": True}.get
+    assert "movement was seen next door in Hall 40 s" in inside_first(deck, walked, PLAN, 300, unnamed)[0]
+
+
 def test_the_judge_is_told_whether_anyone_was_seen_inside_first() -> None:
     door = _door()
 
@@ -176,7 +197,8 @@ def test_the_judge_is_told_whether_anyone_was_seen_inside_first() -> None:
     # A room nobody can be seen in is said to be that, never "nobody was there".
     deck = _door("Deck Door", area="Landing")
     assert inside_first(deck, [deck], PLAN, 300, sensed) == [
-        "Landing has no motion sensor, so nobody would have been seen inside before it opened."
+        "Neither Landing nor the rooms next to it have a motion sensor, so nobody would have been seen inside "
+        "before it opened."
     ]
     # A window counts like a door.
     window = _obs("binary_sensor.kitchen_window", "Kitchen Window", cls="window")
@@ -449,7 +471,7 @@ async def test_the_model_reads_everything_writes_a_note_and_is_handed_it_back(ha
     assert "Back Door: opened\n    * Back Door leads outside: Kitchen to Yard. Cameras that see Yard: Yard." in brief
     assert "    * Movement was seen in Kitchen 0 s before it opened." in brief
     assert "    * Deck Door leads outside: Landing to Deck, which is off the ground." in brief
-    assert "    * Landing has no motion sensor, so nobody would have been seen inside before it opened." in brief
+    assert "    * Neither Landing nor the rooms next to it have a motion sensor, so nobody would" in brief
     assert "## Inside" not in brief  # the layout text itself is never sent
     for subject in ("- Back Door", "- Kitchen", "- Yard", "- Deck Door", "- Landing", "- Deck"):
         assert subject + "\n" in brief
