@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -172,13 +173,13 @@ class HouseWatchConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HouseWatchOptionsFlow(OptionsFlow):
-    """Change the main settings, the house layout, or the household's standing guidance."""
+    """Change the main settings, the house layout, the household's standing guidance, or strike notes from the notebook."""
 
     _layout_text: str = ""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Choose what to change."""
-        return self.async_show_menu(step_id="init", menu_options=["settings", "layout", "guidance"])
+        return self.async_show_menu(step_id="init", menu_options=["settings", "layout", "guidance", "notebook"])
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the settings form."""
@@ -264,6 +265,39 @@ class HouseWatchOptionsFlow(OptionsFlow):
                     )
                 }
             ),
+        )
+
+    async def async_step_notebook(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Read the notebook and strike notes from it: delete a line to strike that note.
+
+        Each line starts with the note's number. A note whose number is no
+        longer there is struck, and the model is told not to write it again. The
+        wording can't be changed here: the notes are the model's own. Like guidance,
+        the notebook lives in House Watch's own storage, so saving leaves
+        the options untouched.
+        """
+        watcher = getattr(self.config_entry, "runtime_data", None)
+        if watcher is None:
+            return self.async_abort(reason="not_loaded")
+        if user_input is not None:
+            kept = set(re.findall(r"^\s*(n\d+)\b", str(user_input.get("notebook", "")), re.MULTILINE))
+            watcher.keep_only_notes(kept)
+            return self.async_create_entry(data=dict(self.config_entry.options))
+        current = "\n".join(
+            f"{note.id}: {note.text} [{'; '.join(note.subjects)}] (held on {note.held} days"
+            + (f", went wrong on {note.against})" if note.against else ")")
+            for note in watcher.notebook
+        )
+        return self.async_show_form(
+            step_id="notebook",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("notebook", description={"suggested_value": current}): selector.TextSelector(
+                        selector.TextSelectorConfig(multiline=True)
+                    )
+                }
+            ),
+            description_placeholders={"count": str(len(watcher.notebook))},
         )
 
 
