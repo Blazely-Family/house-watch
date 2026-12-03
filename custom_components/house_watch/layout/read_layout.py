@@ -3,7 +3,8 @@
 In:  the layout text from the settings.
 Out: a Layout: the places, the ways between them (and the sensor on each
      door, if it has one), which places are outside, the stairs, cameras,
-     windows, and every exit line that couldn't be read.
+     windows, which doors are glass, the glass-break sensors, and every
+     exit line that couldn't be read.
 
 The text is written for people and for the model, so the rules are few:
 
@@ -18,8 +19,12 @@ The text is written for people and for the model, so the rules are few:
   its own brackets, and they count as the one door. "up" and "down" are
   stairs.
 * An exit that leads to no known place is a window if it says "window";
-  "off the ground" marks one nobody could climb through.
-* "Camera: Name" lines list the cameras that see the place.
+  "off the ground" marks one nobody could climb through, "fixed" one that
+  does not open (glass, but not a way in), and "onto" followed by a place
+  says which outside place it faces.
+* A door that says "glass" after the place it leads to is a glass door.
+* "Camera: Name" lines list the cameras that see the place. A sensor in
+  [square brackets] on one is that camera's glass-break sensor.
 * An exit that starts with a compass direction, up or down but leads to no
   known place is listed as unread, so a misspelt name shows up.
 * Anything else indented, such as a note in a sentence, is left alone.
@@ -34,6 +39,9 @@ from dataclasses import dataclass, field
 
 MAX_DIRECTION = 28
 OFF_THE_GROUND = "off the ground"
+_FIXED = re.compile(r"\bfixed\b", re.IGNORECASE)
+_GLASS = re.compile(r"\bglass\b", re.IGNORECASE)
+_ONTO = re.compile(r"\bonto (?:the )?(.+)", re.IGNORECASE)
 STAIRS = {"up", "down"}
 _COMPASS = {"n", "ne", "e", "se", "s", "sw", "w", "nw", "north", "east", "south", "west"} | STAIRS
 _SENSOR = re.compile(r"\[([^\]]+)\]")
@@ -46,6 +54,8 @@ class Window:
 
     sensor: str | None
     reachable: bool
+    opens: bool = True  # False for a fixed pane: glass, but nobody opens it
+    onto: str | None = None  # the outside place it faces, when the text says
 
 
 @dataclass(slots=True)
@@ -60,6 +70,8 @@ class Layout:
     windows: dict[str, list[Window]] = field(default_factory=dict)
     unread: list[str] = field(default_factory=list)  # exit lines that led nowhere known
     also: dict[str, str] = field(default_factory=dict)  # a door's second sensor -> the name the door goes by
+    glass: set[frozenset[str]] = field(default_factory=set)  # the ways that are glass doors
+    hears: dict[str, str] = field(default_factory=dict)  # a glass-break sensor's name -> its camera
 
     def doors(self) -> dict[str, tuple[str, str]]:
         """Every sensor on a way between two places: sensor name -> the two places."""
@@ -71,9 +83,13 @@ class Layout:
         return found
 
     def sensors(self) -> list[str]:
-        """Every sensor name in the text: doors first, then their second sensors, then windows."""
+        """Every sensor name in the text: doors, their second sensors, windows, then glass-break sensors."""
         on_windows = [w.sensor for ws in self.windows.values() for w in ws if w.sensor]
-        return list(dict.fromkeys([*self.doors(), *self.also, *on_windows]))
+        return list(dict.fromkeys([*self.doors(), *self.also, *on_windows, *self.hears]))
+
+    def seen_by(self, camera: str) -> list[str]:
+        """The places a camera sees."""
+        return [place for place, cameras in self.cameras.items() if camera in cameras]
 
     def ground(self) -> list[str]:
         """The outside places someone could be standing in."""
@@ -129,16 +145,23 @@ def read_layout(text: str) -> Layout:
             if not colon or len(direction) > MAX_DIRECTION or "[" in direction:
                 continue  # a note in a sentence
             rest = rest.strip()
-            if direction.lower().startswith("camera"):
-                layout.cameras.setdefault(place, []).append(re.split(r",| \(", rest, maxsplit=1)[0].strip())
-                continue
             sensors = [name.strip() for name in _SENSOR.findall(rest)]
             sensor = sensors[0] if sensors else None
-            target = _leads_to(_SENSOR.sub("", rest).strip(), names)
+            said = _SENSOR.sub("", rest).strip()  # the line without its sensors
+            if direction.lower().startswith("camera"):
+                camera = re.split(r",| \(", said, maxsplit=1)[0].strip()
+                layout.cameras.setdefault(place, []).append(camera)
+                layout.hears.update({name: camera for name in sensors if name not in layout.hears})
+                continue
+            target = _leads_to(said, names)
             if target is None or target == place:
                 if "window" in rest.lower():
                     reachable = OFF_THE_GROUND not in rest.lower()
-                    layout.windows.setdefault(place, []).append(Window(sensor, reachable))
+                    faces = _ONTO.search(said)
+                    onto = _leads_to(faces.group(1), names) if faces else None
+                    layout.windows.setdefault(place, []).append(
+                        Window(sensor, reachable, not _FIXED.search(said), onto)
+                    )
                 elif re.split(r"[\s,-]", direction.strip().lower(), maxsplit=1)[0] in _COMPASS:
                     layout.unread.append(f"{place}: {exit_line}")
                 continue  # anything else is a note with a colon in it
@@ -147,4 +170,6 @@ def read_layout(text: str) -> Layout:
             layout.also.update({other: sensor for other in sensors if sensor and other != sensor})
             if direction.strip().lower() in STAIRS:
                 layout.stairs.add(frozenset((place, target)))
+            if _GLASS.search(said[len(target) :]):
+                layout.glass.add(frozenset((place, target)))
     return layout

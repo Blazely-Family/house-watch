@@ -21,3 +21,4 @@ class Moment:
     rarity: float | None = None  # share of comparable days this happens on; None = not enough history
     rarity_threshold: float = 0.0  # the Rarity threshold setting
     novel: bool = False  # the entity is new to the house
+    heard_glass: bool = False  # a glass-break sensor named in the layout just fired
