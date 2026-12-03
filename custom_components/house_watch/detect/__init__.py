@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from ..models import Evidence
-from . import away_activity, new_entity, rare_for_time, unexplained_opening
+from . import away_activity, heard_glass, new_entity, rare_for_time, unexplained_opening
 from .moment import Moment
 from .unknown_plate import UnknownPlate
 
@@ -28,6 +28,7 @@ def build_detectors(unknown_plate: UnknownPlate) -> list[Detector]:
         new_entity.detect,
         unexplained_opening.detect,
         away_activity.detect,
+        heard_glass.detect,
         unknown_plate,
     ]
 

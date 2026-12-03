@@ -32,7 +32,11 @@ A door opening means more once you know where it leads. Under *Configure → Hou
 - **Whether a walk from an earlier door fits.** It looks at the doors that opened in the last few minutes (the *Route look-back* setting) and checks the map: "A walk from Back Door (opened 40 s earlier) to here fits: through Kitchen and Hall, staying inside." A door standing open counts as a way through. If every way needs a sensored door that stayed shut, it says so, which usually means two people, or someone who was already there.
 - **How someone outside would have to get there**, when no walk fits: which outside doors and unsensored windows lead to it without opening anything else with a sensor, and whether any of them opened.
 
-The check is exact, done by code on the map. What it means is left to the judge, which also has the weather, who is home and the time of day. Chat can ask the map too: "how could someone get from the study to the shed?" lists every sensible way, the inside one first.
+The check is exact, done by code on the map. What it means is left to the judge, which also has the weather, who is home and the time of day.
+
+A door or window sensor shows it opening, not its glass breaking, so the layout also says where the glass is. If a camera listens for glass break, put that sensor in brackets on its `Camera:` line. When it fires it always goes to the judge, with which camera heard it and what it sees, the door and window glass there (glass doors, windows that open and fixed panes, with or without a sensor), and whether any of it opened: "It was heard by the Yard camera, which sees Yard. Door and window glass there: Kitchen Window and a fixed pane in Study. None of those with a sensor opened in the last 5 min; a sensor shows a door or window opening, not its glass breaking." A camera with no glass near it says that instead, which is how a dropped bottle at the gate reads differently from a pane at the back door.
+
+Chat can ask the map too: "how could someone get from the study to the shed?" lists every sensible way, the inside one first.
 
 The layout is plain text, one block per place and one exit per line:
 
@@ -46,10 +50,11 @@ Hall - the middle of the house
 
 Kitchen
   w: Yard, back door [Back Door], [cover.back_door_motor]
-  n: window [Kitchen Window]
+  n: window, onto the Yard [Kitchen Window]
 
 Study
   e: window
+  s: window, fixed, onto the Yard
 
 Landing
   w: Deck (glass) [Deck Door]
@@ -60,7 +65,7 @@ Porch
   Camera: Porch
 
 Yard
-  Camera: Yard
+  Camera: Yard [Yard Glass break]
 
 Deck - off the ground, over the porch
   e: Landing (glass)
@@ -70,8 +75,9 @@ Deck - off the ground, over the porch
 - A place is a line at the margin with indented lines under it. Its name is everything before ` (` or ` - `. "off the ground" on that line marks a balcony or roof: outside, but not a way in.
 - Each indented line is one exit: a direction, a colon, then the place it leads to, named exactly as that place is. An exit written on one side counts for both. `up` and `down` are stairs.
 - A sensor goes in `[square brackets]`, by the entity's name or its entity id. A door with more than one sensor (a contact and a motor, say) lists each in its own brackets and they count as the one door.
-- An exit that says "window" is a window; add "off the ground" for one nobody could climb through.
-- `Camera: Name` lines list the cameras that see a place.
+- An exit that says "window" is a window; add "off the ground" for one nobody could climb through, "fixed" for one that does not open (it is glass, but not a way in), and "onto" a place for the outside place it faces.
+- A door that says "glass" after the place it leads to is a glass door.
+- `Camera: Name` lines list the cameras that see a place. A sensor in brackets on one is that camera's glass-break sensor.
 - Other indented lines are notes and are left alone.
 
 Before anything is saved, the next step reads it back: how many places and doors it found, sensor names with no entity, names more than one entity answers to, exits that lead to no known place, and places with no way in or out. Doors without a sensor still belong in the layout: they are how people get about without being seen.
@@ -182,8 +188,8 @@ House Watch is built as a graph of small nodes. Each file does one job, starts w
 | `ingest/` | Gates drop what isn't worth watching (unwatched domain, unavailable, attribute-only, ignored, text sensor, replay); enrichers add event details, colour, plate owner and who pressed it | state change → Observation |
 | `power/` | Meters picked in the settings: is this appliance running, is this supply carrying more than the appliances explain, is the voltage in range | reading → fact in words, or nothing |
 | `learn/` | Timeline, last motion, when each thing entered its state, the picture of normal, which changes follow which, the history bootstraps, and carrying it all across when an entity is given a new entity id | Observation → updated baseline |
-| `layout/` | The house as a map, with no Home Assistant in it: read the layout text, find the ways between two doors, check which way fits the doors that opened, say it in words, and tie sensor names to entities | layout text → map → sentences |
-| `detect/` | Gather evidence, what changed just before, join the dots in words, what the layout says about an opening, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, unknown plate, numeric spike | Moment → reason or nothing |
+| `layout/` | The house as a map, with no Home Assistant in it: read the layout text, find the ways between two doors, check which way fits the doors that opened, find the glass a camera could hear, say it in words, and tie sensor names to entities | layout text → map → sentences |
+| `detect/` | Gather evidence, what changed just before, join the dots in words, what the layout says about an opening or about glass a camera heard break, then one detector per reason: rare for the time, new entity, unexplained opening, away activity, heard glass break, unknown plate, numeric spike | Moment → reason or nothing |
 | `batch/` | Early snapshot, wait 20 s, split into 12s, prioritise | candidates → jobs |
 | `judge/` | Ask the LLM (one place), build prompts, validate answers, the timed second opinion, fall back when it's down | job → Finding |
 | `deliver/` | Snoozed, cooldown, route, too late to speak, pick panels and phones, speak, push, talk back, escalate | Finding → speech, push, advisory |

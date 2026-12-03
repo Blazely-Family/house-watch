@@ -57,6 +57,7 @@ from .const import (
     SEVERITY_ALERT,
     SUBENTRY_ALWAYS_RULE,
 )
+from .layout.glass import glass_at
 from .layout.match import make_plan
 from .layout.read_layout import read_layout
 
@@ -220,6 +221,11 @@ class HouseWatchOptionsFlow(OptionsFlow):
         def some(items: list[str]) -> str:
             return "; ".join(items) if items else "none"
 
+        listening = [
+            f"{camera} ({len(glass_at(layout, layout.seen_by(camera)))})"
+            for camera in dict.fromkeys(layout.hears.values())
+        ]
+
         return self.async_show_form(
             step_id="layout_check",
             data_schema=vol.Schema({}),
@@ -232,6 +238,7 @@ class HouseWatchOptionsFlow(OptionsFlow):
                 "shared": some(plan.shared),
                 "unread": some(layout.unread),
                 "alone": some([place for place, exits in layout.ways.items() if not exits]),
+                "listening": some(listening),
             },
         )
 

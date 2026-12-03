@@ -55,6 +55,7 @@ from .deliver.send import Sender
 from .deliver.talk_back import TalkBack
 from .detect import build_detectors, reasons_for
 from .detect.evidence import gather
+from .detect.glass import glass_facts
 from .detect.join_dots import joined_dots, seen_before_line
 from .detect.just_before import READING_WINDOW, changed_just_before
 from .detect.moment import Moment
@@ -327,9 +328,10 @@ class Watcher:
         evidence.facts = joined_dots(
             obs, before, memory.pairs, already_listed=evidence.requests + evidence.presence, seen=seen
         )
-        evidence.facts += route_facts(
-            obs, memory.timeline, self.house.plan, settings.tunables["route_window"], self.house.is_open
-        )
+        look_back = settings.tunables["route_window"]
+        evidence.facts += route_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
+        glass = glass_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
+        evidence.facts += glass
         learn_pair(memory.pairs, obs, before)  # after the dots are joined, so this time doesn't count
         moment = Moment(
             obs=obs,
@@ -338,6 +340,7 @@ class Watcher:
             rarity=rarity,
             rarity_threshold=settings.tunables["rarity_threshold"],
             novel=novel,
+            heard_glass=bool(glass),
         )
         reasons, evidence = reasons_for(moment, self.detectors)
 

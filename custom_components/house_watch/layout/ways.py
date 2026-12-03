@@ -158,14 +158,16 @@ def way_in(layout: Layout, then: str) -> WayIn | None:
     windows = [
         place
         for place, panes in layout.windows.items()
-        if place not in ground and any(w.reachable and not w.sensor for w in panes) and reaches(place, set(free))
+        if place not in ground
+        and any(w.reachable and w.opens and not w.sensor for w in panes)
+        and reaches(place, set(free))
     ]
     watched = [
         w.sensor
         for place, panes in layout.windows.items()
         if place not in ground and reaches(place, set(free))
         for w in panes
-        if w.reachable and w.sensor
+        if w.reachable and w.opens and w.sensor
     ]
     free_way = _walk(layout, sorted(ground), ends, set(free))
     free_way = free_way if free_way is not None and not free_way.sensors else None

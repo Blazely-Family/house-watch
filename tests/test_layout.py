@@ -15,7 +15,11 @@ from homeassistant.helpers import llm
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.house_watch.const import CONF_LAYOUT, DOMAIN
+from custom_components.house_watch.detect import heard_glass
+from custom_components.house_watch.detect.glass import glass_facts
+from custom_components.house_watch.detect.moment import Moment
 from custom_components.house_watch.detect.route import route_facts
+from custom_components.house_watch.layout.glass import glass_at, glass_lines
 from custom_components.house_watch.layout.match import make_plan
 from custom_components.house_watch.layout.read_layout import read_layout
 from custom_components.house_watch.layout.sentence import Opened, route_lines, where_line
@@ -38,10 +42,11 @@ Hall (3 x 2) - the middle of the house
 
 Kitchen
   w: Yard, back door [Back Door]
-  n: window [Kitchen Window]
+  n: window, onto the Yard [Kitchen Window]
 
 Study
   e: window
+  s: window, fixed, onto the Porch
 
 Landing
   n: Bedroom (door) [binary_sensor.bedroom_door]
@@ -59,12 +64,23 @@ Porch
   Camera: Porch (over the front door)
 
 Yard - behind the house
-  Camera: Yard, on the fence
+  Camera: Yard, on the fence [Yard Glass break]
   Camera: Back Lawn
 
 Deck - off the ground, over the porch
   e: Landing (glass)
 """
+
+# The same house with two more cameras that listen: one on the deck, one out on the street.
+LISTENING = (
+    LAYOUT
+    + """  Camera: Deck [Deck Glass break]
+
+Street
+  n: Porch (gate)
+  Camera: Gate [binary_sensor.gate_glass_break]
+"""
+)
 
 ENTITIES = [
     ("binary_sensor.study_door", "Study Door"),
@@ -76,6 +92,9 @@ ENTITIES = [
     ("cover.deck_door_blind", "Deck Door"),
     ("cover.shed_door", "Shed door"),
     ("cover.shed_roller", "Shed roller"),
+    ("binary_sensor.yard_glass_break", "Yard Glass break"),
+    ("binary_sensor.deck_glass_break", "Deck Glass break"),
+    ("binary_sensor.gate_glass_break", "Gate Glass break detected"),
 ]
 
 
@@ -221,6 +240,89 @@ def test_an_opening_is_matched_to_the_layout_through_its_entity(layout) -> None:
     assert route_facts(study, [back, study], make_plan(read_layout(""), ENTITIES), 300, lambda e: False) == []
 
 
+def test_glass_is_doors_marked_glass_and_windows_in_or_facing_a_place() -> None:
+    layout = read_layout(LISTENING)
+    assert layout.glass == {frozenset(("Landing", "Deck"))}
+    assert layout.hears == {
+        "Yard Glass break": "Yard",
+        "Deck Glass break": "Deck",
+        "binary_sensor.gate_glass_break": "Gate",
+    }
+    assert layout.cameras["Yard"] == ["Yard", "Back Lawn"] and layout.seen_by("Gate") == ["Street"]
+    study = layout.windows["Study"]
+    assert [(w.opens, w.onto) for w in study] == [(True, None), (False, "Porch")]
+    # A fixed pane is glass but not a way in: the Study is still reached by its other window only.
+    assert way_in(layout, "Study Door").windows == ["Study"]
+    fixed_only = read_layout(LISTENING.replace("  e: window\n", ""))
+    assert way_in(fixed_only, "Study Door").windows == []
+    assert [(p.room, p.sensor, p.door, p.opens) for p in glass_at(layout, ["Yard"])] == [
+        ("Kitchen", "Kitchen Window", False, True)
+    ]
+    assert [(p.room, p.sensor, p.door) for p in glass_at(layout, ["Deck"])] == [("Landing", "Deck Door", True)]
+    # Inside a room: its own windows, whatever they face.
+    assert [p.opens for p in glass_at(layout, ["Study"])] == [True, False]
+
+
+def test_the_sentences_say_which_glass_a_camera_could_have_heard() -> None:
+    layout = read_layout(LISTENING)
+    assert glass_lines(layout, "Yard Glass break", {}, set(), 300) == [
+        "It was heard by the Yard camera, which sees Yard.",
+        "Door and window glass there: Kitchen Window.",
+        "None of those with a sensor opened in the last 5 min; "
+        "a sensor shows a door or window opening, not its glass breaking.",
+    ]
+    assert glass_lines(layout, "Yard Glass break", {"Kitchen Window": 20}, set(), 300)[2] == (
+        "Kitchen Window opened 20 s earlier."
+    )
+    assert glass_lines(layout, "Deck Glass break", {}, {"Deck Door"}, 300, {"Deck Door": "Deck slider"})[1:] == [
+        "Door and window glass there: Deck slider.",
+        "Deck slider is standing open.",
+    ]
+    assert glass_lines(layout, "binary_sensor.gate_glass_break", {}, set(), 300) == [
+        "It was heard by the Gate camera, which sees Street.",
+        "No door or window glass in the layout is there.",
+    ]
+    assert glass_lines(layout, "Back Door", {}, set(), 300) == []
+    # Glass with no sensor is named by its room, and nothing is said about what opened.
+    porch = read_layout(LISTENING.replace("Camera: Porch (over the front door)", "Camera: Porch [Porch Glass break]"))
+    assert glass_lines(porch, "Porch Glass break", {}, set(), 300)[1:] == [
+        "Door and window glass there: a fixed pane in Study."
+    ]
+    many = read_layout(LISTENING.replace("  e: window\n", "  e: window, onto the Yard\n" * 7))
+    assert glass_lines(many, "Yard Glass break", {}, set(), 300)[1].endswith("with no sensor and 2 more.")
+
+
+def test_a_glass_break_is_matched_to_the_layout_through_its_entity() -> None:
+    plan = make_plan(read_layout(LISTENING), ENTITIES)
+    now = time.time()
+
+    def seen(entity_id: str, ago: float, new: str = "on", old: str = "off", cls: str | None = None) -> Observation:
+        return Observation(now - ago, entity_id, entity_id.split(".")[0], "x", old, new, device_class=cls)
+
+    heard = seen("binary_sensor.yard_glass_break", 0)
+    window = seen("binary_sensor.kitchen_window", 30, cls="window")
+    facts = glass_facts(heard, [window, heard], plan, 300, lambda e: False)
+    assert facts[0] == "It was heard by the Yard camera, which sees Yard."
+    assert facts[2] == "Kitchen Window opened 30 s earlier."
+    assert (
+        "None of those"
+        in glass_facts(heard, [seen("binary_sensor.kitchen_window", 400), heard], plan, 300, lambda e: False)[2]
+    )
+    assert glass_facts(heard, [heard], plan, 300, lambda e: "kitchen_window" in e)[2] == (
+        "Kitchen Window is standing open."
+    )
+    # By entity id on the Camera line; clearing, a door, or a house with no layout: nothing to say.
+    assert len(glass_facts(seen("binary_sensor.gate_glass_break", 0), [], plan, 300, lambda e: False)) == 2
+    assert glass_facts(seen("binary_sensor.yard_glass_break", 0, "off", "on"), [], plan, 300, lambda e: False) == []
+    assert glass_facts(seen("binary_sensor.back_door", 0, cls="door"), [], plan, 300, lambda e: False) == []
+    assert glass_facts(heard, [], make_plan(read_layout(""), ENTITIES), 300, lambda e: False) == []
+    # A glass-break sensor is not a door: it never counts as a walk or a way through.
+    assert route_facts(heard, [heard], plan, 300, lambda e: False) == []
+    # Heard glass is always a reason to judge, however little history there is.
+    assert heard_glass.detect(Moment(heard, "Home", heard_glass=True)) == "a camera heard glass break"
+    assert heard_glass.detect(Moment(heard, "Home")) is None
+
+
 def test_chat_can_ask_for_the_ways_between_two_places(layout) -> None:
     plan = make_plan(layout, ENTITIES)
     got = find_way(plan, "study", "shed")
@@ -260,7 +362,8 @@ async def test_the_layout_is_written_checked_and_used(hass: HomeAssistant) -> No
     hass.states.async_set("ai_task.test", "ok")
     hass.states.async_set("person.a", "not_home")
     for entity_id, name in ENTITIES:
-        hass.states.async_set(entity_id, "off", {"device_class": "door", "friendly_name": name})
+        kind = {} if "glass" in entity_id else {"device_class": "door"}
+        hass.states.async_set(entity_id, "off", kind | {"friendly_name": name})
 
     entry = MockConfigEntry(domain=DOMAIN, title="House Watch", data={}, options={"ai_task_entity": "ai_task.test"})
     entry.add_to_hass(hass)
@@ -278,9 +381,10 @@ async def test_the_layout_is_written_checked_and_used(hass: HomeAssistant) -> No
         flow = await hass.config_entries.options.async_configure(flow["flow_id"], {CONF_LAYOUT: LAYOUT})
         assert flow["step_id"] == "layout_check"
         read_back = flow["description_placeholders"]
-        assert read_back["places"] == "9" and read_back["doors"] == "6" and read_back["matched"] == "7"
+        assert read_back["places"] == "9" and read_back["doors"] == "6" and read_back["matched"] == "8"
         assert read_back["missing"] == "Bedroom Window" and read_back["shared"] == "Deck Door"
         assert read_back["unread"] == "Hall: w: Pantry (door)" and read_back["alone"] == "none"
+        assert read_back["listening"] == "Yard (1)"
         flow = await hass.config_entries.options.async_configure(flow["flow_id"], {})
         await hass.async_block_till_done()
         assert entry.options[CONF_LAYOUT] == LAYOUT.strip() and entry.options["ai_task_entity"] == "ai_task.test"
@@ -306,6 +410,17 @@ async def test_the_layout_is_written_checked_and_used(hass: HomeAssistant) -> No
     assert "Study Door is an inside door, between Hall and Study." in brief
     assert "A walk from Back Door (opened 0 s earlier) to here fits: through Kitchen and Hall, staying inside" in brief
     assert "## Inside" not in brief  # the layout text itself is never sent: only what code worked out from it
+
+    # A camera hears glass break: the judge is told which glass that camera could have heard.
+    hass.states.async_set("binary_sensor.yard_glass_break", "on", {"friendly_name": "Yard Glass break"})
+    await hass.async_block_till_done()
+    w.batcher.flush()
+    await w._run_job(await w.jobs.queue.get())
+    await hass.async_block_till_done()
+    brief = asks[-1].data["instructions"]
+    assert "It was heard by the Yard camera, which sees Yard." in brief
+    assert "Door and window glass there: Kitchen Window." in brief
+    assert "None of those with a sensor opened in the last 5 min" in brief
 
     ctx = llm.LLMContext(platform="test", context=Context(), language="en", assistant=None, device_id=None)
     api = await llm.async_get_api(hass, DOMAIN, ctx)
