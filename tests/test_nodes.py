@@ -22,6 +22,7 @@ from custom_components.house_watch.detect import away_activity, rare_for_time, u
 from custom_components.house_watch.detect.moment import Moment
 from custom_components.house_watch.findings.lookup import find, open_advisories
 from custom_components.house_watch.findings.resolve import resolve_if_rested, resolve_key
+from custom_components.house_watch.house.guard import guard_line, is_armed, lived_in
 from custom_components.house_watch.house.known_plates import parse_known_plates
 from custom_components.house_watch.house.settings import Settings
 from custom_components.house_watch.household.guidance import add_guidance, remove_guidance, set_guidance
@@ -31,6 +32,7 @@ from custom_components.house_watch.ingest import (
     attribute_only,
     event_details,
     ignored_entity,
+    plate_guesses,
     plate_owner,
     replay,
     requested_by,
@@ -104,6 +106,27 @@ def _finding(key="k", entity_ids=None, **kw):
     return Finding(dedupe_key=key, entity_ids=entity_ids or [], **base)
 
 
+# ---- how guarded the house is ---------------------------------------------------
+
+
+def test_the_house_is_lived_in_when_someone_is_home_and_no_alarm_is_armed() -> None:
+    assert guard_line(True, None) == "someone is home, no alarm is armed"  # no alarm panel picked
+    assert guard_line(True, "disarmed") == "someone is home, no alarm is armed"
+    assert guard_line(False, "disarmed") == "nobody is home, no alarm is armed"
+    assert guard_line(True, "armed_night") == "someone is home, the alarm is armed (armed night)"
+    assert guard_line(False, "armed_away") == "nobody is home, the alarm is armed (armed away)"
+    assert [is_armed(s) for s in (None, "disarmed", "unavailable", "arming", "armed_home", "armed_vacation")] == [
+        False,
+        False,
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert lived_in(True, None) and lived_in(True, "disarmed")
+    assert not lived_in(False, None) and not lived_in(True, "armed_home")
+
+
 # ---- ingest gates -----------------------------------------------------------
 
 
@@ -136,6 +159,35 @@ def test_replay_gate_tells_restored_from_old_events() -> None:
 # ---- ingest enrichers ---------------------------------------------------------
 
 
+def test_a_misread_is_named_when_the_cameras_own_runners_up_include_a_known_plate() -> None:
+    house = FakeHouse(plates="ABC123 = Sam's ute\nXYZ789")
+    guesses = [{"name": "A8C123", "confidence": 0.9}, {"name": "abc 123", "confidence": 0.8}, {"name": "XYZ789"}]
+    attrs = {"event_type": "detected", "license_plate": "A8C123", "attributes": {"topKCandidate": guesses}}
+    change = _change("event.drive", "now", "before", attrs)
+    obs = _obs("event.drive", new="detected", old=None, device_class=None)
+    for node in (event_details, plate_guesses, plate_owner):
+        node.enrich(change, obs, house)
+    assert obs.attrs == {
+        "event_type": "detected",
+        "license_plate": "A8C123",
+        "likely_plate": "ABC123",  # the first known plate among the runners-up
+        "vehicle_of": "Sam's ute",
+    }
+    assert plate_guesses.runners_up(attrs) == ["A8C123", "ABC123", "XYZ789"]
+
+    def likely(plate: str, nested: object) -> str | None:
+        change = _change("event.drive", "now", "before", {"license_plate": plate, "attributes": nested})
+        obs = _obs("event.drive", new="detected", old=None, device_class=None, license_plate=plate)
+        plate_guesses.enrich(change, obs, house)
+        return obs.attrs.get("likely_plate")
+
+    assert likely("ABC123", {"topKCandidate": guesses}) is None  # read right: nothing to add
+    assert likely("QRS555", {"topKCandidate": [{"name": "QRS555"}, {"name": "QR5555"}]}) is None  # a stranger
+    assert likely("A8C123", {}) is None  # a camera that sends no runners-up
+    assert likely("A8C123", {"topKCandidate": "ABC123"}) is None  # not the shape expected
+    assert likely("A8C123", None) is None
+
+
 def test_enrichers_add_event_details_colour_owner_and_person() -> None:
     house = FakeHouse(plates="ABC123, ABC1Z3 = Sam's ute", people={"u1": "Alex"})
     attrs = {"event_type": "vehicle", "license_plate": "abc 1z3", "attributes": {"color": {"val": "red"}}, "x": 1}
@@ -149,6 +201,11 @@ def test_enrichers_add_event_details_colour_owner_and_person() -> None:
         "colour": "red",
         "vehicle_of": "Sam's ute",
     }
+
+    # A known plate with no name is still marked as known.
+    obs = _obs("event.drive", new="vehicle", old=None, device_class=None, license_plate="XYZ789")
+    plate_owner.enrich(change, obs, FakeHouse(plates="XYZ789"))
+    assert obs.attrs == {"license_plate": "XYZ789", "known_vehicle": "yes"}
 
     press = _change("button.gate", "2026-01-01", "x", user_id="u1")
     obs = _obs("button.gate", new="2026-01-01", device_class=None)

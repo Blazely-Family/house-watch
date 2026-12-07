@@ -16,9 +16,10 @@ from __future__ import annotations
 from typing import Any
 
 from ..const import SEVERITIES
+from ..judge.prompt import KNOWN_VEHICLES, LIVED_IN
 from .digest import Digest
 
-PATROL_RULES = """\
+PATROL_RULES = f"""\
 You keep watch over a family home. Every few minutes you are shown what
 happened since your last look, and the pages of your own notebook about
 those things. You cannot control anything; you only advise.
@@ -33,12 +34,15 @@ picture does not add up: a way in that nobody inside could have opened,
 someone where nobody should be, things in an order that makes no sense, or
 something left in a state that will cause harm.
 
+{LIVED_IN}
+{KNOWN_VEHICLES}
 The indented lines under an event are facts worked out exactly from the
 house's map and its history: where a door leads, whether a walk from an
-earlier door fits, whether anyone was seen inside first. Trust them over
-your own picture of the house, and weigh them: they are facts, not
-verdicts. Your notebook pages are what you have learned before. A note
-that has held on many days is reliable; a new one is only a guess.
+earlier door fits, whether anyone was seen inside first, who could have
+opened an inside door. Trust them over your own picture of the house, and
+weigh them: they are facts, not verdicts. Your notebook pages are what you
+have learned before. A note that has held on many days is reliable; a new
+one is only a guess.
 
 Verdicts: ignore (ordinary), log (worth a line in the record), advise
 (the household should know), alert (someone needs to act soon). Be

@@ -61,6 +61,7 @@ from .deliver.talk_back import TalkBack
 from .detect import build_detectors, reasons_for
 from .detect.evidence import gather
 from .detect.glass import glass_facts
+from .detect.inside_door import inside_door
 from .detect.inside_first import inside_first
 from .detect.join_dots import joined_dots, seen_before_line
 from .detect.just_before import READING_WINDOW, changed_just_before
@@ -343,6 +344,7 @@ class Watcher:
         look_back = settings.tunables["route_window"]
         on_the_map = route_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
         on_the_map += inside_first(obs, memory.timeline, self.house.plan, look_back, self.house.has_motion_sensor)
+        on_the_map += inside_door(obs, self.house.plan, self.house.guard, self.house.lived_in)
         glass = glass_facts(obs, memory.timeline, self.house.plan, look_back, self.house.is_open)
         evidence.facts += on_the_map + glass
         learn_pair(memory.pairs, obs, before)  # after the dots are joined, so this time doesn't count

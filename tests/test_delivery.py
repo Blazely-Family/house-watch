@@ -463,6 +463,53 @@ async def test_regular_plates_and_repeat_sightings_are_not_news(hass: HomeAssist
     assert not reasons(now)  # seen on three earlier days: a regular
 
 
+async def test_a_likely_misread_of_a_known_plate_is_not_news(hass: HomeAssistant) -> None:
+    entry = await _setup(hass, options={"known_plates": "ABC123"})
+    w = entry.runtime_data
+    hass.states.async_set("event.drive_vehicle", "unknown")
+    await hass.async_block_till_done()
+
+    def seen_with(plate: str, guesses: list[str]):
+        nested = {"topKCandidate": [{"name": guess, "confidence": 0.8} for guess in guesses]}
+        hass.states.async_set(
+            "event.drive_vehicle",
+            dt_util.utcnow().isoformat(),
+            {"event_type": "detected", "license_plate": plate, "attributes": nested},
+        )
+        return [o for o in w.memory.timeline if o.entity_id == "event.drive_vehicle"][-1]
+
+    misread = seen_with("A8C123", ["A8C123", "ABC123"])
+    await hass.async_block_till_done()
+    assert misread.attrs["likely_plate"] == "ABC123"
+    assert misread.attrs["known_vehicle"] == "yes"
+    assert not [r for r in _reasons(w, misread) if "plate" in r]
+    assert "A8C123" not in w.memory.plates  # remembered as the plate it most likely is
+    assert w.memory.plates["ABC123"] >= 1
+
+    stranger = seen_with("QRS555", ["QRS555", "QR5555"])
+    await hass.async_block_till_done()
+    assert "likely_plate" not in stranger.attrs and "known_vehicle" not in stranger.attrs
+    assert w.memory.plates["QRS555"] == 1
+    stranger.ts += 3600  # a later visit, so it isn't the same sighting counted twice
+    assert [r for r in _reasons(w, stranger) if "plate" in r]
+
+
+async def test_the_judge_is_told_how_guarded_the_house_is(hass: HomeAssistant) -> None:
+    hass.states.async_set("person.sam", "home")
+    hass.states.async_set("alarm_control_panel.house", "disarmed")
+    entry = await _setup(hass, options={"alarm_panel": "alarm_control_panel.house"})
+    house = entry.runtime_data.house
+    assert right_now(house)["the house"] == "someone is home, no alarm is armed"
+    assert house.lived_in
+    hass.states.async_set("alarm_control_panel.house", "armed_night")
+    assert right_now(house)["the house"] == "someone is home, the alarm is armed (armed night)"
+    assert not house.lived_in
+    hass.states.async_set("alarm_control_panel.house", "disarmed")
+    hass.states.async_set("person.sam", "not_home")
+    assert right_now(house)["the house"] == "nobody is home, no alarm is armed"
+    assert not house.lived_in
+
+
 async def test_tiny_changes_on_steady_sensors_are_not_flagged(hass: HomeAssistant) -> None:
     entry = await _setup(hass)
     w = entry.runtime_data

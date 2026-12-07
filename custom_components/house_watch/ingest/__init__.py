@@ -21,6 +21,7 @@ from . import (
     attribute_only,
     event_details,
     ignored_entity,
+    plate_guesses,
     plate_owner,
     requested_by,
     text_sensor,
@@ -44,6 +45,7 @@ GATES: list[Gate] = [
 ENRICHERS: list[Enricher] = [
     event_details.enrich,
     vehicle_colour.enrich,
+    plate_guesses.enrich,
     plate_owner.enrich,
     requested_by.enrich,
 ]

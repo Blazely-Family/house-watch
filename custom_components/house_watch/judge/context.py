@@ -3,7 +3,8 @@
 In:  the House and Memory.
 Out: short lists of lines for the prompt:
 
-* right_now:      local time, profile, dark, people home, alarm, weather.
+* right_now:      local time, profile, dark, people home, how guarded the
+                  house is (house/guard.py), weather.
 * recent_lines:   the last half hour of changes (no numeric readings), oldest first.
                   Loads starting and stopping (power/) are in it, in words.
 * earlier_lines:  what House Watch itself decided about the same things in
@@ -32,16 +33,15 @@ MAX_EARLIER_LINES = 5
 
 
 def right_now(house: House) -> dict[str, Any]:
-    """The context block: time, profile, darkness, people, alarm, weather."""
+    """The context block: time, profile, darkness, people, how guarded the house is, weather."""
     states = house.person_states()
     ctx: dict[str, Any] = {
         "local time": dt_util.now().strftime("%A %H:%M"),
         "profile": house.profile,
         "dark outside": "yes" if house.dark else "no",
         "people home": f"{sum(1 for s in states if s == 'home')} of {len(states)}",
+        "the house": house.guard,
     }
-    if house.alarm:
-        ctx["alarm"] = house.alarm
     summary = weather.summary(house)
     if summary:
         ctx["weather"] = summary

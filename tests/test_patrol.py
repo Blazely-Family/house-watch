@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.house_watch.const import CONF_LAYOUT, DOMAIN
+from custom_components.house_watch.detect.inside_door import inside_door
 from custom_components.house_watch.detect.inside_first import inside_first, room_behind
 from custom_components.house_watch.layout.match import make_plan
 from custom_components.house_watch.layout.read_layout import read_layout
@@ -186,6 +187,28 @@ def test_the_judge_is_told_whether_anyone_was_seen_inside_first() -> None:
     assert inside_first(_door("Study Door"), [], PLAN, 300, sensed) == []
     assert inside_first(_door(new="off"), timeline, PLAN, 300, sensed) == []
     assert inside_first(_door("Shed Door"), [], PLAN, 300, sensed) == []
+
+
+# --- inside doors -------------------------------------------------------------
+
+
+def test_an_inside_door_is_read_with_who_is_home_and_whether_the_alarm_is_set() -> None:
+    study = _door("Study Door", area="Hall")
+    assert inside_door(study, PLAN, "someone is home, no alarm is armed", True) == [
+        "Right now someone is home, no alarm is armed: anyone inside could have opened it."
+    ]
+    assert inside_door(study, PLAN, "nobody is home, no alarm is armed", False) == [
+        "Right now nobody is home, no alarm is armed."
+    ]
+    assert inside_door(study, PLAN, "someone is home, the alarm is armed (armed night)", False) == [
+        "Right now someone is home, the alarm is armed (armed night)."
+    ]
+    # Nothing to say: a door that leads outside, a window, a closing, a thing not in the layout.
+    assert inside_door(_door("Back Door"), PLAN, "x", True) == []
+    assert inside_door(_door("Deck Door"), PLAN, "x", True) == []
+    assert inside_door(_obs("binary_sensor.kitchen_window", "Kitchen Window", cls="window"), PLAN, "x", True) == []
+    assert inside_door(_door("Study Door", new="off"), PLAN, "x", True) == []
+    assert inside_door(_door("Shed Door"), PLAN, "x", True) == []
 
 
 # --- subjects -----------------------------------------------------------------

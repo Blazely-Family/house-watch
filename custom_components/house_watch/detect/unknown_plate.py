@@ -4,12 +4,16 @@ In:  a Moment.  Out: a reason, or None.  Also remembers the sighting.
 
 A plate is news when all of these hold:
 
-* it isn't on the Known plates list (misreads included, exact match only);
+* it isn't on the Known plates list (listed misreads included), and the
+  camera's own runner-up readings don't include a plate that is
+  (ingest/plate_guesses.py);
 * it isn't the same visit: sightings within 15 minutes of the last one count once;
 * it hasn't been seen on three or more earlier days (regular visitors stop
   being news on their own).
 
-Every sighting is remembered (memory.plates, memory.plate_seen), flagged or not.
+Every sighting is remembered (memory.plates, memory.plate_seen), flagged or
+not. A likely misread of a known plate is remembered as that plate, so
+misreads don't pile up as vehicles of their own.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ class UnknownPlate:
 
     def __call__(self, moment: Moment) -> str | None:
         """Remember the sighting; flag it when the plate is unfamiliar."""
-        plate = moment.obs.attrs.get("license_plate")
+        plate = moment.obs.attrs.get("likely_plate") or moment.obs.attrs.get("license_plate")
         if not plate:
             return None
         norm = norm_plate(plate)
