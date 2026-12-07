@@ -297,8 +297,16 @@ class Watcher:
 
         # Meters picked in Configure take the power path: a reading becomes a fact in words, or nothing.
         role = self.house.power_role(change.entity_id)
+        unit = change.new.attributes.get("unit_of_measurement")
+        if self.house.is_plug(change.entity_id):
+            # A plug's meter is checked against the plug's rating first, whatever else it measures.
+            fact = self.meters.plug(obs, unit, change.now)
+            if fact is not None:
+                self._on_power_fact(fact)
+            if not role and self.house.info(change.entity_id, change.new).excluded:
+                return  # an ignored entity picked as a plug is watched for its rating only
         if role:
-            fact = self.meters(obs, change.new.attributes.get("unit_of_measurement"), role, change.now)
+            fact = self.meters(obs, unit, role, change.now)
             if fact is not None:
                 self._on_power_fact(fact)
             return
@@ -306,8 +314,11 @@ class Watcher:
         # Other numeric sensors take their own short path: judged by value, then learned.
         home = self.house.anyone_home
         if change.domain == "sensor":
-            reason = self.numeric_spike(obs, change.now)
-            learn_value(memory.baseline, obs, change.now)
+            # Power swings by the second: a reading has to stay unusual for a while before it counts.
+            hold = self.settings.tunables["unusual_power_minutes"] * 60 if obs.device_class == "power" else 0
+            reason = self.numeric_spike(obs, change.now, hold)
+            if not self.numeric_spike.on_hold(obs.entity_id):
+                learn_value(memory.baseline, obs, change.now)  # a reading still being timed isn't normal yet
             if reason:
                 before = changed_just_before(obs, memory.timeline, READING_WINDOW)
                 flagged = memory.baseline.times_seen(obs.entity_id, SPIKE)

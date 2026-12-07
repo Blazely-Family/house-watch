@@ -135,6 +135,86 @@ async def test_voltage_out_of_range_is_judged_then_closes_itself(hass: HomeAssis
     assert w.memory.baseline.times_seen("sensor.mains_voltage", "out of range") == 1
 
 
+async def test_a_plug_near_its_rating_is_judged_then_closes_itself(hass: HomeAssistant, freezer) -> None:
+    asks: list[ServiceCall] = []
+
+    async def fake_generate(call: ServiceCall):
+        asks.append(call)
+        return _verdict("advise", "The heater plug is near its limit.", ["sensor.heater_plug_power"])
+
+    hass.services.async_register("ai_task", "generate_data", fake_generate, supports_response=SupportsResponse.ONLY)
+    hass.states.async_set("ai_task.test", "ok")
+    heater = POWER | {"friendly_name": "Heater plug power"}
+    hass.states.async_set("sensor.heater_plug_power", "5", heater)
+    entry = await _setup(hass, options={"ai_task_entity": "ai_task.test", "plug_sensors": ["sensor.heater_plug_power"]})
+    w = entry.runtime_data
+    w.switches["shadow_mode"] = False
+    hass.states.async_set("sensor.heater_plug_power", "1200", heater)
+    await hass.async_block_till_done()
+    assert not w.batcher.pending  # half the rating is nothing
+    hass.states.async_set("sensor.heater_plug_power", "2210", heater)
+    hass.states.async_set("sensor.heater_plug_power", "2250", heater)
+    await hass.async_block_till_done()
+    assert len(w.batcher.pending) == 1  # raised on the first reading, once
+    await _judge(hass, w)
+    brief = asks[0].data["instructions"]
+    assert "Heater plug power: normal -> near its rating (watts=2210, rated_watts=2400)" in brief
+    assert "drawing 2,210 W, within 10% of the 2,400 W a plug like this is rated for" in brief
+    assert "has been this close to its rating 0 times before" in brief
+    rec = w.records[-1]
+    assert rec.severity == "advise" and not rec.resolved
+    freezer.tick(240)
+    hass.states.async_set("sensor.heater_plug_power", "8", heater)
+    await hass.async_block_till_done()
+    assert rec.resolved and not w.open_advisories()
+    assert w.memory.baseline.times_seen("sensor.heater_plug_power", "near its rating") == 1
+    assert w.memory.baseline.durations["sensor.heater_plug_power"]["near its rating"] == [240]
+
+
+async def test_a_plug_can_be_an_appliance_meter_as_well(hass: HomeAssistant) -> None:
+    oven = POWER | {"friendly_name": "Bench oven power"}
+    hass.states.async_set("sensor.bench_oven_power", "0", oven)
+    picked = ["sensor.bench_oven_power"]
+    entry = await _setup(hass, options={"load_sensors": picked, "plug_sensors": picked})
+    w = entry.runtime_data
+    hass.states.async_set("sensor.bench_oven_power", "2300", oven)
+    await hass.async_block_till_done()
+    whats = [i["what"] for i in w.recent_activity(5)]
+    assert "Bench oven power: stopped -> started (watts=2300)" in whats  # the appliance, a fact only
+    assert "Bench oven power: normal -> near its rating (watts=2300, rated_watts=2400)" in whats
+    assert [c.reasons for c in w.batcher.pending] == [
+        ["drawing 2,300 W, within 10% of the 2,400 W a plug like this is rated for"]
+    ]
+
+
+async def test_power_must_stay_unusual_for_a_few_minutes_other_readings_count_at_once(
+    hass: HomeAssistant, freezer
+) -> None:
+    desk = POWER | {"friendly_name": "Desk plug power"}
+    room = {"device_class": "temperature", "unit_of_measurement": "°C", "friendly_name": "Study temperature"}
+    hass.states.async_set("sensor.desk_plug_power", "36", desk)
+    hass.states.async_set("sensor.study_temperature", "20", room)
+    entry = await _setup(hass)
+    w = entry.runtime_data
+    now = dt_util.now()
+    for i in range(40):
+        w.memory.baseline.add_value("sensor.desk_plug_power", 35 + i % 3, now)
+        w.memory.baseline.add_value("sensor.study_temperature", 20 + (i % 3) / 10, now)
+    hass.states.async_set("sensor.desk_plug_power", "70", desk)  # one stray sample
+    hass.states.async_set("sensor.desk_plug_power", "37", desk)
+    await hass.async_block_till_done()
+    assert not w.batcher.pending
+    for watts in ("410", "405", "412", "408"):  # something is really running: a minute apart
+        hass.states.async_set("sensor.desk_plug_power", watts, desk)
+        await hass.async_block_till_done()
+        freezer.tick(60)
+    assert len(w.batcher.pending) == 1
+    assert w.batcher.pending[0].reasons[0].endswith("and has stayed that far out for 3 min")
+    hass.states.async_set("sensor.study_temperature", "31", room)
+    await hass.async_block_till_done()
+    assert len(w.batcher.pending) == 2  # a temperature that far out counts on its first reading
+
+
 async def test_the_judge_is_told_what_changed_just_before_and_how_often(hass: HomeAssistant) -> None:
     asks: list[ServiceCall] = []
     _fake_models(hass, {"ai_task.test": "log"}, asks)
@@ -366,6 +446,7 @@ async def test_meters_and_second_opinion_can_be_picked_in_configure(hass: HomeAs
     picked = {
         "load_sensors": ["sensor.hot_water_power"],
         "voltage_sensors": ["sensor.mains_voltage"],
+        "plug_sensors": ["sensor.hot_water_power"],
         "second_opinion_entity": "conversation.thinker",
     }
     with patch("custom_components.house_watch.watcher.learn_power_history", return_value=None):
@@ -375,7 +456,11 @@ async def test_meters_and_second_opinion_can_be_picked_in_configure(hass: HomeAs
     w = entry.runtime_data
     assert w.house.power_role("sensor.hot_water_power") == "load"
     assert w.house.power_role("sensor.mains_voltage") == "voltage"
+    assert w.house.is_plug("sensor.hot_water_power") and not w.house.is_plug("sensor.mains_voltage")
     assert hass.states.get("number.house_watch_voltage_high").state == "253.0"
+    assert hass.states.get("number.house_watch_plug_rating").state == "2400.0"
+    assert hass.states.get("number.house_watch_plug_near_rating_margin").state == "10.0"
+    assert hass.states.get("number.house_watch_unusual_power_for_at_least").state == "3.0"
     assert hass.states.get("number.house_watch_second_opinion_time_limit").state == "30.0"
     assert hass.states.get("switch.house_watch_second_opinion").state == "on"
 

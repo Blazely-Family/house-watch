@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from custom_components.house_watch.detect.join_dots import joined_dots, seen_before_line
 from custom_components.house_watch.detect.just_before import changed_just_before, lines
+from custom_components.house_watch.detect.numeric_spike import NumericSpike
 from custom_components.house_watch.findings.resolve import resolve_about
 from custom_components.house_watch.house.settings import Settings
 from custom_components.house_watch.judge.context import earlier_lines
@@ -33,8 +34,9 @@ from custom_components.house_watch.models import Candidate, Evidence, Finding, O
 from custom_components.house_watch.power import seen_before
 from custom_components.house_watch.power.load_state import RUNNING_LONG, STARTED, STOPPED, note_load, running_now
 from custom_components.house_watch.power.meter_reading import MeterReadings
-from custom_components.house_watch.power.observe import load_observation, supply_observation
-from custom_components.house_watch.power.roles import role_of
+from custom_components.house_watch.power.observe import load_observation, plug_observation, supply_observation
+from custom_components.house_watch.power.plug_state import NEAR_RATING, note_plug
+from custom_components.house_watch.power.roles import is_plug, role_of
 from custom_components.house_watch.power.supply_state import ENDED, UNEXPLAINED, note_supply
 from custom_components.house_watch.power.units import reading
 from custom_components.house_watch.power.voltage_state import NORMAL, OUT_OF_RANGE, note_voltage
@@ -60,6 +62,11 @@ def test_roles_and_units() -> None:
     assert role_of(options, "sensor.kettle") == "load"
     assert role_of(options, "sensor.mains") == "supply"
     assert role_of(options, "sensor.other") is None
+    # A plug's meter isn't a role: the same meter can be an appliance too.
+    both = options | {"plug_sensors": ["sensor.kettle", "sensor.lamp"]}
+    assert is_plug(both, "sensor.kettle") and role_of(both, "sensor.kettle") == "load"
+    assert is_plug(both, "sensor.lamp") and role_of(both, "sensor.lamp") is None
+    assert not is_plug(options, "sensor.kettle")
     assert reading("2.4", "kW") == 2400
     assert reading("230100", "mV") == 230.1
     assert reading("12", None) == 12
@@ -80,6 +87,65 @@ def test_a_load_starts_stops_and_runs_long() -> None:
     assert stopped.kind == STOPPED and stopped.watts == 2200 and stopped.seconds == 1490
     obs = load_observation(_obs("sensor.kettle", "2", name="Kettle"), stopped)
     assert obs.domain == "load" and obs.short().startswith("Kettle: started -> stopped")
+
+
+def test_a_plug_near_its_rating_is_raised_at_once_and_ends_well_below() -> None:
+    plugs: dict = {}
+    assert note_plug(plugs, "sensor.heater", 1500, T0, 2400, 10) is None
+    assert note_plug(plugs, "sensor.heater", 2159, T0 + 10, 2400, 10) is None  # the line is 2,160 W
+    near = note_plug(plugs, "sensor.heater", 2160, T0 + 20, 2400, 10)
+    assert near.kind == NEAR_RATING and near.reason == (
+        "drawing 2,160 W, within 10% of the 2,400 W a plug like this is rated for"
+    )
+    assert note_plug(plugs, "sensor.heater", 2300, T0 + 30, 2400, 10) is None  # one event per episode
+    assert note_plug(plugs, "sensor.heater", 2000, T0 + 40, 2400, 10) is None  # hovering under the line: still on
+    back = note_plug(plugs, "sensor.heater", 1900, T0 + 100, 2400, 10)
+    assert back.kind == NORMAL and back.watts == 2300 and back.seconds == 80
+    over = note_plug(plugs, "sensor.heater", 2520, T0 + 200, 2400, 10)
+    assert "over the 2,400 W" in over.reason
+    obs = plug_observation(_obs("sensor.heater", "2520", name="Heater plug"), over, 2400)
+    assert obs.domain == "meter"
+    assert obs.short() == "Heater plug: normal -> near its rating (watts=2520, rated_watts=2400)"
+    # A 15 A outlet is a different rating, so a different line.
+    assert note_plug({}, "sensor.welder", 3200, T0, 3600, 10) is None
+    assert note_plug({}, "sensor.welder", 3240, T0, 3600, 10).kind == NEAR_RATING
+
+
+def test_power_has_to_stay_unusual_before_it_counts() -> None:
+    memory = SimpleNamespace(baseline=Baseline())
+    for i in range(40):  # an hourly normal of about 36 W
+        memory.baseline.add_value("sensor.plug", 35 + i % 3, NOON)
+    spike = NumericSpike(memory)
+
+    def read(watts: float, after: float, hold: float = 180) -> str | None:
+        return spike(_obs("sensor.plug", str(watts), ts=T0 + after), NOON, hold)
+
+    assert read(70, 0) is None  # one stray sample
+    assert spike.on_hold("sensor.plug")  # and not one to learn from
+    assert read(36, 10) is None  # back to normal: the clock starts again
+    assert not spike.on_hold("sensor.plug")
+    assert read(72, 600) is None
+    assert read(75, 700) is None  # 100 s so far
+    reason = read(74, 790)
+    assert reason.startswith("value 74 is +") and reason.endswith(
+        "standard deviations from normal for this hour (usually about 36), and has stayed that far out for 3 min"
+    )
+    assert not spike.on_hold("sensor.plug")  # it has lasted: from here on it is learned like any reading
+    assert read(76, 800) is None  # said once an hour
+    # A swing to the other side of normal is a new excursion, timed from its own start.
+    assert read(2, 4500) is None
+    assert "has stayed that far out for 4 min" in read(1, 4720)
+    # The usual value is given to three figures, in plain digits.
+    for i in range(40):
+        memory.baseline.add_value("sensor.mains", 1680 + i % 16, NOON)
+    mains = NumericSpike(memory)
+    assert mains(_obs("sensor.mains", "9000", ts=T0), NOON, 60) is None
+    assert "(usually about 1690)" in mains(_obs("sensor.mains", "9100", ts=T0 + 60), NOON, 60)
+    # With no hold time (every other kind of sensor) the first reading counts.
+    assert NumericSpike(memory)(_obs("sensor.plug", "70"), NOON) == (
+        "value 70 is " + f"{(70 - 36) / memory.baseline.numeric['sensor.plug']['12'].std:+.1f}"
+        " standard deviations from normal for this hour"
+    )
 
 
 def test_voltage_must_stay_out_for_a_minute() -> None:

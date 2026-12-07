@@ -1,7 +1,7 @@
 """Power helper: turn a power event into the Observation the other stages use.
 
 In:  the meter's own Observation (for its name, area and device) and a
-     LoadChange, SupplyEvent or VoltageEvent.
+     LoadChange, SupplyEvent, VoltageEvent or PlugEvent.
 Out: an Observation that reads like any other change in the house:
      "Hot water: stopped -> started (watts=3400)".
 
@@ -15,6 +15,7 @@ from dataclasses import replace
 
 from ..models import Observation
 from .load_state import STARTED, STOPPED, LoadChange
+from .plug_state import NEAR_RATING, PlugEvent
 from .supply_state import ENDED, SupplyEvent
 from .voltage_state import NORMAL, OUT_OF_RANGE, VoltageEvent
 
@@ -43,4 +44,13 @@ def voltage_observation(meter: Observation, event: VoltageEvent) -> Observation:
     """The voltage leaving its range, or coming back."""
     old = NORMAL if event.kind == OUT_OF_RANGE else OUT_OF_RANGE
     attrs = {"volts": round(event.volts), "minutes": round(event.seconds / 60, 1)}
+    return replace(meter, ts=event.ts, domain=METER_DOMAIN, old=old, new=event.kind, attrs=attrs)
+
+
+def plug_observation(meter: Observation, event: PlugEvent, rating: float) -> Observation:
+    """A plug coming close to its rating, or dropping back."""
+    if event.kind == NEAR_RATING:
+        old, attrs = NORMAL, {"watts": round(event.watts), "rated_watts": round(rating)}
+    else:
+        old, attrs = NEAR_RATING, {"peak_watts": round(event.watts), "minutes": round(event.seconds / 60, 1)}
     return replace(meter, ts=event.ts, domain=METER_DOMAIN, old=old, new=event.kind, attrs=attrs)

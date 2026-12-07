@@ -17,7 +17,7 @@ from .change import Change
 
 def check(change: Change, house: House) -> str | None:
     """Drop sensors that aren't numeric measurements."""
-    if house.power_role(change.entity_id):
+    if house.power_role(change.entity_id) or house.is_plug(change.entity_id):
         return None
     if (
         change.domain == "sensor"

@@ -14,6 +14,10 @@ A load starting or stopping is a fact for the timeline, never judged on its
 own: it is there to explain other things. A fact carries a reason only when
 it deserves a judgement: a load running far longer than usual, extra load
 nothing explains, or voltage out of range.
+
+plug() is a second, separate question asked of a meter picked as a plug's
+own: is it drawing close to what the plug is rated for (plug_state.py)? A
+plug can be an appliance meter as well, so it is asked whatever the role.
 """
 
 from __future__ import annotations
@@ -23,11 +27,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ..const import ROLE_LOAD, ROLE_SUPPLY
-from ..learn.learn_power import learn_episode, learn_load, learn_voltage
+from ..learn.learn_power import learn_episode, learn_load, learn_plug, learn_voltage
 from ..models import Observation
 from . import seen_before
 from .load_state import RUNNING_LONG, STARTED, note_load
-from .observe import load_observation, supply_observation, voltage_observation
+from .observe import load_observation, plug_observation, supply_observation, voltage_observation
+from .plug_state import NEAR_RATING, note_plug
 from .supply_state import ENDED, SETTLE_SECONDS, note_supply
 from .units import reading
 from .voltage_state import OUT_OF_RANGE, note_voltage
@@ -70,6 +75,27 @@ class MeterReadings:
         if role == ROLE_SUPPLY:
             return self._supply(meter, value, now)
         return self._voltage(meter, value, now)
+
+    def plug(self, meter: Observation, unit: str | None, now: datetime) -> PowerFact | None:
+        """What this reading means for the plug it came through, or None."""
+        watts = reading(meter.new, unit)
+        if watts is None:
+            return None
+        baseline, eid, tunables = self.memory.baseline, meter.entity_id, self.house.settings.tunables
+        rating = tunables["plug_rating_watts"]
+        seen = baseline.times_seen(eid, NEAR_RATING)  # measured before this one is learned
+        usual = baseline.typical_duration(eid, NEAR_RATING)
+        event = note_plug(self.memory.plugs, eid, watts, meter.ts, rating, tunables["plug_near_rating_percent"])
+        if event is None:
+            return None
+        learn_plug(baseline, event, now, self.house.anyone_home)
+        obs = plug_observation(meter, event, rating)
+        if event.kind != NEAR_RATING:
+            return PowerFact(obs, closes=True)
+        facts = [f"{meter.name} has been this close to its rating {seen} times before"]
+        if usual:
+            facts.append(f"it usually stays there for about {_minutes(usual)}")
+        return PowerFact(obs, reason=event.reason, facts=facts)
 
     def _load(self, meter: Observation, watts: float, now: datetime) -> PowerFact | None:
         baseline, eid = self.memory.baseline, meter.entity_id

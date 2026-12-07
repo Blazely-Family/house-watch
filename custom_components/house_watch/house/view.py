@@ -29,7 +29,7 @@ from ..const import (
 from ..layout.match import Plan, make_plan
 from ..layout.read_layout import read_layout
 from ..models import EntityInfo
-from ..power.roles import role_of
+from ..power.roles import is_plug, role_of
 from .entity_info import look_up
 from .guard import guard_line, lived_in
 from .known_plates import parse_known_plates
@@ -91,6 +91,10 @@ class House:
     def power_role(self, entity_id: str) -> str | None:
         """What a meter picked in Configure is for: load, supply, voltage, or None."""
         return role_of(self.entry.options, entity_id)
+
+    def is_plug(self, entity_id: str) -> bool:
+        """True when this meter was picked in Configure as a plug's own meter."""
+        return is_plug(self.entry.options, entity_id)
 
     def forget(self, entity_id: str) -> None:
         """Drop a cached lookup after the entity registry changes."""
