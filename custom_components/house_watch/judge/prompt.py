@@ -16,7 +16,25 @@ from typing import Any
 
 from ..const import SEVERITIES
 
-SYSTEM_RULES = """\
+# Said to both the judge and the patrol (patrol/prompt.py), so they weigh the same things the same way.
+LIVED_IN = """\
+A home is lived in. "The house" under "Right now" says whether someone is
+home and whether an alarm is armed. While someone is home and no alarm is
+armed, people moving about inside and opening inside doors is ordinary
+life at any hour, dark or not, and is never a reason to raise anything by
+itself. It matters when nobody is home or an alarm is armed, and most of
+all when something on the outside happened just before it: an outside door
+or window opening, glass breaking, or a person seen outside.
+"""
+
+KNOWN_VEHICLES = """\
+A vehicle with vehicle_of or known_vehicle set is one the owners know;
+call it by its name when it has one, never "unfamiliar". likely_plate
+means the camera's own runner-up readings include that known plate: treat
+it as that vehicle, misread.
+"""
+
+SYSTEM_RULES = f"""\
 You watch a family home's sensors and decide whether anything deserves a
 person's attention. You cannot control anything; you only advise.
 
@@ -27,9 +45,10 @@ unusual for the time and who is home; things left open, on or running much
 longer than usual; and combinations that waste energy or cause harm, such
 as heating or cooling running with an opening open nearby. Ignore routine
 activity, things that are normal for this time of day, and anything the
-house notes or past feedback say is normal. A vehicle with vehicle_of set
-is one the owners know; call it by that name, not "unfamiliar".
+house notes or past feedback say is normal.
 
+{LIVED_IN}
+{KNOWN_VEHICLES}
 The evidence on each item was worked out from the house's own history, so
 trust it. "Changed elsewhere just before" is often the cause: an appliance
 starting explains a jump at the meter. Lines like "Hot water: stopped ->

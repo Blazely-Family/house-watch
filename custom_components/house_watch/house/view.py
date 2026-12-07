@@ -31,6 +31,7 @@ from ..layout.read_layout import read_layout
 from ..models import EntityInfo
 from ..power.roles import role_of
 from .entity_info import look_up
+from .guard import guard_line, lived_in
 from .known_plates import parse_known_plates
 from .profile import effective_profile
 from .settings import Settings
@@ -183,6 +184,16 @@ class House:
     def alarm(self) -> str | None:
         """The alarm panel's state, if one is configured."""
         return self.state(self.options.get(CONF_ALARM_PANEL))
+
+    @property
+    def guard(self) -> str:
+        """Who is in and whether the alarm is set, in words: "someone is home, no alarm is armed"."""
+        return guard_line(self.anyone_home, self.alarm)
+
+    @property
+    def lived_in(self) -> bool:
+        """True when someone is home and no alarm is armed."""
+        return lived_in(self.anyone_home, self.alarm)
 
     @property
     def profile(self) -> str:
