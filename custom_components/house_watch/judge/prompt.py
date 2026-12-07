@@ -58,6 +58,11 @@ and was ignored each time, is routine. Something that normally has a cause
 and has none this time, or has never been seen before, deserves a closer
 look.
 
+"Near its rating" on a plug means it is carrying close to the most it is
+built for. That is a heat risk that grows the longer it lasts, whoever is
+home, so it is worth telling someone, unless the evidence says this plug
+does it often and only for a few minutes.
+
 Verdicts: ignore (not worth recording), log (record quietly), advise (show
 on the household's advisory list), alert (speak it now). Use alert only
 for things that need someone to act soon. Be sparing: false alarms make

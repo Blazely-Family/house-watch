@@ -32,6 +32,7 @@ from .const import (
     CONF_NOTIFY_SERVICES,
     CONF_PERSONA,
     CONF_PERSONS,
+    CONF_PLUG_SENSORS,
     CONF_QUIET_AREAS,
     CONF_RAIN_SENSOR,
     CONF_SECOND_OPINION,
@@ -143,6 +144,9 @@ def _settings_schema(hass: HomeAssistant, current: dict[str, Any]) -> vol.Schema
             ),
             vol.Optional(CONF_VOLTAGE_SENSORS, description=opt(CONF_VOLTAGE_SENSORS)): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="voltage", multiple=True)
+            ),
+            vol.Optional(CONF_PLUG_SENSORS, description=opt(CONF_PLUG_SENSORS)): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="power", multiple=True)
             ),
         }
     )

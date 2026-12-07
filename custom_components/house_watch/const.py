@@ -29,6 +29,7 @@ CONF_TALKBACK_MESSAGE: Final = "talkback_message"
 CONF_LOAD_SENSORS: Final = "load_sensors"
 CONF_SUPPLY_SENSORS: Final = "supply_sensors"
 CONF_VOLTAGE_SENSORS: Final = "voltage_sensors"
+CONF_PLUG_SENSORS: Final = "plug_sensors"
 CONF_SECOND_OPINION: Final = "second_opinion_entity"
 CONF_LAYOUT: Final = "layout"
 
@@ -89,6 +90,9 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "unexplained_load_minutes": (5, 1, 120, 1, "min"),
     "voltage_low": (216, 150, 240, 1, "V"),
     "voltage_high": (253, 230, 290, 1, "V"),
+    "plug_rating_watts": (2400, 500, 5000, 100, "W"),
+    "plug_near_rating_percent": (10, 1, 50, 1, "%"),
+    "unusual_power_minutes": (3, 0, 60, 1, "min"),
     "second_opinion_seconds": (30, 5, 300, 5, "s"),
     "patrol_interval": (5, 1, 60, 1, "min"),
 }

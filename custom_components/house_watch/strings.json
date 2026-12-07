@@ -26,7 +26,8 @@
           "talkback_message": "Talk-back line",
           "load_sensors": "Appliance power meters",
           "supply_sensors": "Whole-house or phase power meters",
-          "voltage_sensors": "Supply voltage sensors"
+          "voltage_sensors": "Supply voltage sensors",
+          "plug_sensors": "Plug power meters"
         },
         "data_description": {
           "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
@@ -50,7 +51,8 @@
           "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default.",
           "load_sensors": "Power sensors that each measure one appliance or circuit, such as a hot water cylinder, dryer or car charger. House Watch turns each into 'started' and 'stopped' (see the Load running threshold) and learns how often it runs and for how long. The model is told an appliance started, never the watts.",
           "supply_sensors": "Power sensors that measure the whole house or one phase. House Watch tells you when one carries more than the appliances above explain, for longer than the Unexplained load settings allow. It works out which appliance is on which phase by itself.",
-          "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute."
+          "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute.",
+          "plug_sensors": "Power sensors built into smart plugs. House Watch raises a plug as soon as it draws within the Plug near rating margin of the Plug rating (2,160 W for a 2,400 W plug by default), and closes it when it drops back. A plug can be picked as an appliance meter above as well."
         }
       }
     },
@@ -93,7 +95,8 @@
           "talkback_message": "Talk-back line",
           "load_sensors": "Appliance power meters",
           "supply_sensors": "Whole-house or phase power meters",
-          "voltage_sensors": "Supply voltage sensors"
+          "voltage_sensors": "Supply voltage sensors",
+          "plug_sensors": "Plug power meters"
         },
         "data_description": {
           "ai_task_entity": "The AI Task entity used to judge events, e.g. one from the Ollama integration. Leave empty to run rules only.",
@@ -117,7 +120,8 @@
           "talkback_message": "What a camera's own speaker says at night or when away, for a real alert with a person in view. {to_you} becomes ', you in the white hoodie'. Turn on with the Talk back switch. Leave empty for a polite default.",
           "load_sensors": "Power sensors that each measure one appliance or circuit, such as a hot water cylinder, dryer or car charger. House Watch turns each into 'started' and 'stopped' (see the Load running threshold) and learns how often it runs and for how long. The model is told an appliance started, never the watts.",
           "supply_sensors": "Power sensors that measure the whole house or one phase. House Watch tells you when one carries more than the appliances above explain, for longer than the Unexplained load settings allow. It works out which appliance is on which phase by itself.",
-          "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute."
+          "voltage_sensors": "Voltage sensors on the incoming supply. House Watch tells you when one stays outside the Voltage low and Voltage high settings for a minute.",
+          "plug_sensors": "Power sensors built into smart plugs. House Watch raises a plug as soon as it draws within the Plug near rating margin of the Plug rating (2,160 W for a 2,400 W plug by default), and closes it when it drops back. A plug can be picked as an appliance meter above as well."
         }
       },
       "layout": {
@@ -362,6 +366,15 @@
       },
       "voltage_high": {
         "name": "Voltage high"
+      },
+      "plug_rating_watts": {
+        "name": "Plug rating"
+      },
+      "plug_near_rating_percent": {
+        "name": "Plug near rating margin"
+      },
+      "unusual_power_minutes": {
+        "name": "Unusual power for at least"
       },
       "second_opinion_seconds": {
         "name": "Second opinion time limit"

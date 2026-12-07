@@ -9,7 +9,9 @@ Out: the baseline updated, using the same counts and durations as every
 * an episode of extra load ending is filed by size ("extra 2500 W") with
   how long it lasted;
 * the voltage leaving its range is one more "out of range", and coming back
-  adds how long it was out.
+  adds how long it was out;
+* a plug coming close to its rating is one more "near its rating", and
+  dropping back adds how long it stayed there.
 
 So "has this happened before, and for how long?" has one answer everywhere.
 """
@@ -19,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from ..power.load_state import STARTED, STOPPED, LoadChange
+from ..power.plug_state import NEAR_RATING, PlugEvent
 from ..power.seen_before import bucket
 from ..power.supply_state import ENDED, SupplyEvent
 from ..power.voltage_state import NORMAL, OUT_OF_RANGE, VoltageEvent
@@ -48,3 +51,11 @@ def learn_voltage(baseline: Baseline, event: VoltageEvent, now: datetime, home: 
         baseline.add_transition(event.entity_id, OUT_OF_RANGE, now, home)
     elif event.kind == NORMAL:
         baseline.add_duration(event.entity_id, OUT_OF_RANGE, event.seconds)
+
+
+def learn_plug(baseline: Baseline, event: PlugEvent, now: datetime, home: bool) -> None:
+    """Count a plug coming close to its rating; record how long it stayed there when it drops back."""
+    if event.kind == NEAR_RATING:
+        baseline.add_transition(event.entity_id, NEAR_RATING, now, home)
+    else:
+        baseline.add_duration(event.entity_id, NEAR_RATING, event.seconds)

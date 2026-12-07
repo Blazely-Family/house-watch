@@ -70,6 +70,9 @@ class FakeHouse:
     def power_role(self, entity_id):
         return self._picked.get(entity_id)
 
+    def is_plug(self, entity_id):
+        return self._picked.get(entity_id) == "plug"
+
     def info(self, entity_id, state):
         return self._info
 
@@ -143,6 +146,9 @@ def test_gates_say_why_they_drop() -> None:
     assert text_sensor.check(_change("sensor.x", "12", "10"), picked) is None
     assert ignored_entity.check(_change("sensor.x", "12", "10"), picked) is None
     assert ignored_entity.check(_change("sensor.y", "12", "10"), picked)
+    plug = FakeHouse(device_class=None, excluded=True, picked={"sensor.x": "plug"})
+    assert text_sensor.check(_change("sensor.x", "12", "10"), plug) is None
+    assert ignored_entity.check(_change("sensor.x", "12", "10"), plug) is None
     assert text_sensor.check(_change("sensor.x", "21", "20"), FakeHouse(device_class="temperature")) is None
 
 

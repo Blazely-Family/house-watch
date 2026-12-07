@@ -20,7 +20,7 @@ Kept only while running (rebuilt after a restart):
 * timeline:     the last two hours of observations.
 * last_motion:  area -> when motion was last seen there.
 * last_event_ts: when the house last reported anything (for the health check).
-* loads, supplies, volts: what each meter picked in Configure is doing (power/).
+* loads, supplies, volts, plugs: what each meter picked in Configure is doing (power/).
 * feed:         the last half hour as the patrol will read it, with its facts (patrol/feed.py).
 
 Nodes are handed the parts they need. Only this file knows the storage format.
@@ -42,6 +42,7 @@ from .patrol.feed import Seen
 from .patrol.notebook import Notebook
 from .personality.phrase_bank import PhraseBank
 from .power.load_state import Load
+from .power.plug_state import Plug
 from .power.supply_state import Supply
 from .power.voltage_state import Voltage
 
@@ -80,6 +81,7 @@ class Memory:
         self.loads: dict[str, Load] = {}
         self.supplies: dict[str, Supply] = {}
         self.volts: dict[str, Voltage] = {}
+        self.plugs: dict[str, Plug] = {}
         self.feed: deque[Seen] = deque()
 
     async def async_load(self) -> bool:

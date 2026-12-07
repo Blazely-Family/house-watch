@@ -43,7 +43,7 @@ def carry_over(memory: Memory, old: str, new: str) -> None:
     baseline, pairs = memory.baseline, memory.pairs
     for table in (baseline.counts, baseline.durations, baseline.numeric, baseline.first_seen, memory.since):
         _move(table, old, new)
-    for table in (memory.loads, memory.supplies, memory.volts):
+    for table in (memory.loads, memory.supplies, memory.volts, memory.plugs):
         _move(table, old, new)
     for table in (pairs.seen, pairs.labels, pairs.follows, *pairs.follows.values()):
         _swap_in_keys(table, old, new)
