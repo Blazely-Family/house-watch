@@ -389,3 +389,11 @@ def test_findings_resolve_and_lookup() -> None:
     resolve_key(recs, "b", cancelled.append)
     assert recs[1].resolved
     assert find(recs, None).id == "b"
+
+
+def test_time_limit_waits_for_a_cold_model() -> None:
+    from custom_components.house_watch.judge.time_limit import time_limit
+
+    assert time_limit(45, warm=True, warm_up=180) == 45
+    assert time_limit(12, warm=False, warm_up=180) == 180
+    assert time_limit(300, warm=False, warm_up=180) == 300  # never shorter than the call's own limit
