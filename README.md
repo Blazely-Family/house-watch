@@ -146,7 +146,7 @@ Danger stays plain: the first alert about something is always the bare facts. Pe
 
 ## Vision
 
-Pick the outdoor cameras House Watch may look through (never indoor or bedroom cameras). When a person turns up at night or while everyone is away, or a vehicle turns up at any time, it keeps a snapshot from the camera on the same device (or in the same area) at the moment of detection, so a passing car is still in frame, and asks the AI Task to describe it: people, clothing, vehicle type, colour and livery. The description goes into the judgement and the finding, so "unknown vehicle" can become "red postal van". The model is told to describe, never to identify people. Looks run first in the queue with a 12 second limit, and two jobs run at once, so a look doesn't wait behind routine judgements. The AI Task needs a vision-capable model.
+Pick the outdoor cameras House Watch may look through (never indoor or bedroom cameras). When a person turns up at night or while everyone is away, or a vehicle turns up at any time, it keeps a snapshot from the camera on the same device (or in the same area) at the moment of detection, so a passing car is still in frame, and asks the AI Task to describe it: people, clothing, vehicle type, colour and livery. The description goes into the judgement and the finding, so "unknown vehicle" can become "red postal van". The model is told to describe, never to identify people. Looks run first in the queue with a 20 second limit, and two jobs run at once, so a look doesn't wait behind routine judgements. The AI Task needs a vision-capable model.
 
 **Talk back** (off by default): at night or when away, for a real alert with a person in view, House Watch says one fixed line through that camera's own speaker, if it has one, at most once per visit. Only the clothing is filled in ("Hello, you in the white hoodie. You're on camera, and the household has been told you're here."). The line is configurable.
 
@@ -169,6 +169,8 @@ Every change is previewed and needs a yes. Only Home Assistant administrators ca
 
 `sensor.house_watch_health` checks the LLM, the announcement path and speakers, the queue, the worker and whether events are still arriving. If it stays degraded or failed for 3 minutes, House Watch raises an alert about itself ("House Watch needs a look: the language model isn't answering"), and clears it when it recovers. For a dead-man check from outside Home Assistant, watch that sensor or `seconds_since_last_event` from another system.
 
+A model that has just restarted (a local Ollama, say) has to load before it can answer, which can take a minute or more. If House Watch gave up first, the dropped connection would make Ollama throw the half-finished load away, and every later call would start the load again and be cut off the same way. So until the model has answered once since start-up or its last failure, every call to it gets at least the *Model warm-up time limit* (3 minutes by default). After the first answer, calls go back to their normal limits.
+
 ## Entities
 
 One **House Watch** device holds everything:
@@ -186,7 +188,7 @@ One **House Watch** device holds everything:
 - `binary_sensor.house_watch_llm_available`.
 - `event.house_watch_finding`: one event per finding.
 - Switches: speak alerts, shadow mode, LLM triage, situation review, vision, talk back, second opinion, patrol.
-- Numbers: evidence window, route look-back, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, linked covers disagree for at least, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, plug rating, plug near rating margin, unusual power for at least, second opinion time limit, patrol interval.
+- Numbers: evidence window, route look-back, rarity threshold, review interval, cooldown, daily speaking budget, late-speaking limit (judgements that arrive later than this are recorded and pushed but not spoken; nothing is dropped), long-running threshold, linked covers disagree for at least, escalate after, windy gust, load running threshold, unexplained load threshold, unexplained load for at least, voltage low, voltage high, plug rating, plug near rating margin, unusual power for at least, second opinion time limit, model warm-up time limit, patrol interval.
 - Buttons: acknowledge latest alert, and feedback on the latest finding.
 
 ## Services

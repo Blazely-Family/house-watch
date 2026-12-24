@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from ..house import House
     from ..judge.ask import AskAI
 
-VISION_TIMEOUT = 12
+VISION_TIMEOUT = 20
 
 
 class Look:

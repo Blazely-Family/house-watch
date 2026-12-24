@@ -379,6 +379,9 @@
       "second_opinion_seconds": {
         "name": "Second opinion time limit"
       },
+      "warm_up_seconds": {
+        "name": "Model warm-up time limit"
+      },
       "patrol_interval": {
         "name": "Patrol interval"
       }

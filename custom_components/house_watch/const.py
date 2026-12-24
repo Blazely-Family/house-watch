@@ -94,6 +94,7 @@ TUNABLES: Final[dict[str, tuple[float, float, float, float, str | None]]] = {
     "plug_near_rating_percent": (10, 1, 50, 1, "%"),
     "unusual_power_minutes": (3, 0, 60, 1, "min"),
     "second_opinion_seconds": (30, 5, 300, 5, "s"),
+    "warm_up_seconds": (180, 30, 600, 10, "s"),
     "patrol_interval": (5, 1, 60, 1, "min"),
 }
 
